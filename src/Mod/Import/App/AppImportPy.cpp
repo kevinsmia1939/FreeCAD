@@ -53,6 +53,7 @@
 #include <App/DocumentObjectPy.h>
 #include <Base/Console.h>
 #include <Base/PyWrapParseTupleAndKeywords.h>
+#include <Base/Tools.h>
 #include <Mod/Part/App/ImportIges.h>
 #include <Mod/Part/App/ImportStep.h>
 #include <Mod/Part/App/Interface.h>
@@ -314,6 +315,7 @@ private:
             Handle(XCAFApp_Application) hApp = XCAFApp_Application::GetApplication();
             Handle(TDocStd_Document) hDoc;
             hApp->NewDocument(TCollection_ExtendedString("MDTV-CAF"), hDoc);
+            Base::ScopeGuard closeDocument([&] { hApp->Close(hDoc); });
 
             auto getShapeColors = [partColor](App::DocumentObject* obj, const char* subname) {
                 std::map<std::string, Base::Color> cols;
@@ -356,8 +358,6 @@ private:
                 Import::WriterGltf writer(file);
                 writer.write(hDoc);
             }
-
-            hApp->Close(hDoc);
         }
         catch (Standard_Failure& e) {
             throw Py::Exception(Base::PyExc_FC_GeneralError, e.GetMessageString());

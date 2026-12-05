@@ -28,6 +28,8 @@
 #include <Standard_CString.hxx>
 
 
+class TopoDS_Shape;
+
 namespace Part
 {
 
@@ -49,6 +51,8 @@ public:
         Meter = 1,
         Inch = 2,
     };
+
+    static void validateStepShape(const TopoDS_Shape& shape);
 
     /** STEP settings */
     //@{

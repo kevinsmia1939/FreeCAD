@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
 #include <gtest/gtest.h>
+#include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <Geom2d_Curve.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Face.hxx>
+#include <gp_Ax2.hxx>
+
+#include <Base/Exception.h>
+#include <Mod/Part/App/Interface.h>
+
 #include "PartTestHelpers.h"
 #include <Mod/Part/App/TopoShape.h>
 #include "src/App/InitApplication.h"
@@ -158,3 +171,22 @@ TEST_F(TopoShapeTest, TestGetSubshape)
 }
 
 // clang-format on
+
+TEST_F(TopoShapeTest, StepExportRejectsMissingCurveOnFace)
+{
+    const TopoDS_Face cylinderFace = BRepPrimAPI_MakeCylinder(2.0, 3.0).Face();
+    gp_Trsf reflection;
+    reflection.SetMirror(gp_Ax2());
+    const TopoDS_Face mirror = TopoDS::Face(
+        BRepBuilderAPI_Transform(cylinderFace, reflection, true).Shape()
+    );
+    EXPECT_NO_THROW(Part::Interface::validateStepShape(mirror));
+
+    TopExp_Explorer edges(mirror, TopAbs_EDGE);
+    ASSERT_TRUE(edges.More());
+    const auto& edge = TopoDS::Edge(edges.Current());
+    BRep_Builder().UpdateEdge(edge, Handle(Geom2d_Curve)(), mirror, BRep_Tool::Tolerance(edge));
+
+    const Part::TopoShape shape(mirror);
+    EXPECT_THROW(shape.exportStep(""), Base::CADKernelError);
+}

@@ -22,7 +22,14 @@
  *                                                                         *
  ***************************************************************************/
 
+#include <BRep_Tool.hxx>
+#include <Geom2d_Curve.hxx>
 #include <Interface_Static.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Face.hxx>
+
+#include <Base/Exception.h>
 
 
 #include "Interface.h"
@@ -89,6 +96,25 @@ using namespace Part;
  * write.iges.resource.name
  * write.iges.sequence
  */
+
+void Interface::validateStepShape(const TopoDS_Shape& shape)
+{
+    // OCCT's DirectFaces operation can dereference a missing curve on an indirect surface.
+    for (TopExp_Explorer faces(shape, TopAbs_FACE); faces.More(); faces.Next()) {
+        const auto& face = TopoDS::Face(faces.Current());
+        for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
+            double first, last;
+            const auto curve = BRep_Tool::CurveOnSurface(
+                TopoDS::Edge(edges.Current()), face, first, last
+            );
+            if (curve.IsNull()) {
+                throw Base::CADKernelError(
+                    "STEP export failed because an edge is missing its curve on a face."
+                );
+            }
+        }
+    }
+}
 
 void Interface::writeStepAssembly(Interface::Assembly mode)
 {

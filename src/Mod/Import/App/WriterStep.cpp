@@ -21,8 +21,11 @@
 
 #include <Standard_Version.hxx>
 #include <APIHeaderSection_MakeHeader.hxx>
-#include <NCollection_Vector.hxx>
+#include <NCollection_Sequence.hxx>
 #include <STEPCAFControl_Writer.hxx>
+#include <TDF_Label.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
 
 
 #include "WriterStep.h"
@@ -39,6 +42,15 @@ WriterStep::WriterStep(const Base::FileInfo& file)  // NOLINT
 
 void WriterStep::write(Handle(TDocStd_Document) hDoc) const  // NOLINT
 {
+    const auto shapeTool = XCAFDoc_DocumentTool::ShapeTool(hDoc->Main());
+    NCollection_Sequence<TDF_Label> labels;
+    shapeTool->GetShapes(labels);
+    for (const auto& label : labels) {
+        if (XCAFDoc_ShapeTool::IsSimpleShape(label)) {
+            Part::Interface::validateStepShape(XCAFDoc_ShapeTool::GetShape(label));
+        }
+    }
+
     std::string utf8Name = file.filePath();
     std::string name8bit = Part::encodeFilename(utf8Name);
 
