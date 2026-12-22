@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Opt-in transient cylinder preview with explicit distance/contact results."""
-import hashlib
+from PySide import QtCore
 import FreeCAD as App
 
 
@@ -10,6 +10,8 @@ class CylinderView:
 
     def attach(self, view):
         from pivy import coin
+        self._generation = getattr(self, "_generation", 0) + 1
+        self._job = self._request = None
         self._view = view
         self._mesh = self._key = None
         self._picked, self._elements = {}, {}
@@ -39,15 +41,68 @@ class CylinderView:
             view.PreviewState = "Hidden" if not view.Visibility else obj.GeometryState
             return
         try:
-            import Implicit
-            import ImplicitOCCT as native
-            from pivy import coin
-            key = (hashlib.sha256(native.dumps_cylinder_solid(obj.Geometry).encode()).digest(),
-                   view.PreviewResolution, tuple(view.SurfaceColor))
-            if key == self._key:
+            key = self._settings()
+            if key == self._key or key == self._request:
                 return
             self.clear()
-            mesh = Implicit.cylinderPreview(obj, view.PreviewResolution)
+            if not 2 <= key[1] <= 64:
+                raise ValueError("Preview resolution must be between 2 and 64")
+            self._request = key
+            view.PreviewState = "Preparing preview"
+            self._schedule(self._generation)
+        except Exception as error:
+            self.clear()
+            view.PreviewState = "Failed: " + str(error)
+
+    def _settings(self):
+        import ImplicitOCCT as native
+        view = self._view
+        return (native.dumps_cylinder_solid(view.Object.Geometry),
+                view.PreviewResolution, tuple(view.SurfaceColor))
+
+    def _schedule(self, generation):
+        QtCore.QTimer.singleShot(30, lambda: self._poll(generation))
+
+    def _poll(self, generation):
+        if generation != self._generation:
+            return
+        import Implicit
+        import ImplicitOCCT as native
+        from pivy import coin
+        view = self._view
+        key = self._request
+        try:
+            obj = view.Object
+            if obj is None or view.Proxy is not self or not obj.Document:
+                self._cancel()
+                return
+            if not view.Visibility or obj.GeometryState != "Ready":
+                self.refresh()
+                return
+            if self._job is None:
+                try:
+                    self._job = Implicit.submitCylinderJob(key[0], key[1])
+                except RuntimeError as error:
+                    if "queue is full" not in str(error):
+                        raise
+                self._schedule(generation)
+                return
+            status = native.native_job_status(self._job)
+            if status["state"] in ("queued", "running", "cancelled"):
+                if status["state"] == "cancelled":
+                    self._job = None
+                self._schedule(generation)
+                return
+            if status["state"] == "failed":
+                raise RuntimeError(status["error"])
+            result = Implicit.takeCylinderJob(self._job)
+            self._job = self._request = None
+            if generation != self._generation or key != self._settings():
+                self.refresh()
+                return
+            if (result["input_record"], result["resolution"]) != key[:2]:
+                raise RuntimeError("Cylinder preview does not match request")
+            mesh = result["preview"]
             pending, picked, elements = coin.SoSeparator(), {}, {}
             coordinates = coin.SoCoordinate3()
             coordinates.point.setValues(0, len(mesh["points"]), mesh["points"])
@@ -111,10 +166,27 @@ class CylinderView:
             view.SurfaceDistanceBound = mesh["surface_distance_bound"]
             view.PreviewState = "Verified preview" if view.SurfaceDistanceVerified else "Preview (surface distance unverified)"
         except Exception as error:
-            self.clear()
-            view.PreviewState = "Failed: " + str(error)
+            try:
+                self.clear()
+                view.PreviewState = "Failed: " + str(error)
+            except (ReferenceError, RuntimeError, AttributeError):
+                # The document or view was destroyed between timer ticks.
+                self._cancel()
+
+    def _cancel(self):
+        self._generation += 1
+        self._request = None
+        if self._job is not None:
+            import ImplicitOCCT as native
+            native.cancel_native_job(self._job)
+            self._job = None
+
+    def onDelete(self, _view, _subelements):
+        self._cancel()
+        return True
 
     def clear(self):
+        self._cancel()
         self._mesh = self._key = None
         self._picked, self._elements = {}, {}
         self._content.removeAllChildren()

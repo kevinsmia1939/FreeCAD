@@ -127,7 +127,18 @@ with tempfile.TemporaryDirectory() as folder:
         import FreeCADGui as Gui
         from pivy import coin
         from ImplicitCylinder import attach_view
+        import time
+
+        def wait_preview(obj):
+            deadline = time.monotonic() + 60
+            while obj.ViewObject.PreviewState == "Preparing preview":
+                assert time.monotonic() < deadline, "Preview timed out"
+                Gui.updateGui()
+                time.sleep(.005)
+
         renderer = attach_view(obj)
+        assert renderer._mesh is None
+        wait_preview(obj)
         assert renderer._mesh is not None, obj.ViewObject.PreviewState
         rgb = renderer._surface_material.diffuseColor.getValues()[0]
         assert all(abs(float(rgb[i]) - obj.ViewObject.SurfaceColor[i]) < 1e-6 for i in range(3))
@@ -140,11 +151,29 @@ with tempfile.TemporaryDirectory() as folder:
             assert detail.getLength() > 0, name
         obj.ViewObject.PreviewResolution = 1
         assert renderer._mesh is None and obj.ViewObject.PreviewState.startswith("Failed")
+        obj.ViewObject.PreviewResolution = 32
         obj.ViewObject.PreviewResolution = 8
+        assert renderer._mesh is None
+        wait_preview(obj)
+        assert renderer._key[1] == 8
         assert renderer._mesh is not None, obj.ViewObject.PreviewState
+        obj.ViewObject.PreviewResolution = 64
+        deadline = time.monotonic() + 5
+        while renderer._job is None:
+            assert time.monotonic() < deadline
+            Gui.updateGui()
+            time.sleep(.005)
+        interrupted = renderer._job
         obj.ViewObject.Visibility = False
+        assert renderer._job is None and not obj.ViewObject.SurfaceDistanceVerified
+        while native.native_job_status(interrupted)["state"] != "cancelled":
+            assert time.monotonic() < deadline
+            Gui.updateGui()
+            time.sleep(.005)
+        obj.ViewObject.PreviewResolution = 8
         assert renderer._mesh is None
         obj.ViewObject.Visibility = True
+        wait_preview(obj)
         assert renderer._mesh is not None, obj.ViewObject.PreviewState
         view = Gui.activeDocument().activeView()
         view.viewAxonometric()
@@ -258,6 +287,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert native.classify_cylinder_material(obj.Geometry, (0,0,-.5))["mathematical_state"] == "IN"
     assert obj.GeometryState == "Ready"
     if App.GuiUp:
+        wait_preview(obj)
         assert obj.ViewObject.Proxy._mesh is not None, obj.ViewObject.PreviewState
     doc.undo()
     assert obj.GeometryState == "Unverified"
@@ -274,7 +304,17 @@ with tempfile.TemporaryDirectory() as folder:
     assert obj.GeometryState == "Ready"
     assert native.classify_cylinder_material(obj.Geometry, (0,0,-.5))["mathematical_state"] == "IN"
     assert native.inspect_qualified_stored_cylinder_solid(obj.Geometry)["solid_validated"]
+    if App.GuiUp:
+        closing = obj.ViewObject.Proxy
+        assert closing._request is not None
     App.closeDocument(doc.Name)
+    if App.GuiUp:
+        deadline = time.monotonic() + 5
+        while closing._request is not None:
+            assert time.monotonic() < deadline
+            Gui.updateGui()
+            time.sleep(.005)
+        assert closing._mesh is None
     assert snapshot.countSubElements("Vertex") == 3
     assert len(snapshot.getLines(.01)[1]) == len(segments)
 print("native implicit cylinder property smoke test passed", flush=True)
