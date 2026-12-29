@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Private OCCT 8-only binding. Import through the ABI-checking ImplicitOCCT facade.
 #include <Python.h>
-#include "NativeSolidJob.h"
+#include "NativeBindings.h"
 #include "CheckedDisplay.h"
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -42,7 +42,7 @@
 
 namespace
 {
-constexpr const char* faceName = "ImplicitOCCT.NativeFace.v1";
+using namespace Implicit::Bindings;
 constexpr const char* boundaryName = "ImplicitOCCT.HybridBoundary.v1";
 constexpr const char* shellsName = "ImplicitOCCT.NativeShells.v1";
 constexpr const char* solidsName = "ImplicitOCCT.NativeSolids.v1";
@@ -169,103 +169,6 @@ void destroyBoundary(PyObject* capsule)
         );
     }
 }
-struct Decref
-{
-    void operator()(PyObject* p) const
-    {
-        Py_XDECREF(p);
-    }
-};
-using Object = std::unique_ptr<PyObject, Decref>;
-
-void destroyFace(PyObject* capsule)
-{
-    if (PyCapsule_IsValid(capsule, faceName)) {
-        delete static_cast<TopoDS_Face*>(PyCapsule_GetPointer(capsule, faceName));
-    }
-}
-
-PyObject* ownFace(const TopoDS_Face& face)
-{
-    auto owned = std::make_unique<TopoDS_Face>(face);
-    PyObject* result = PyCapsule_New(owned.get(), faceName, destroyFace);
-    if (result) {
-        owned.release();
-    }
-    return result;
-}
-
-const TopoDS_Face* getFace(PyObject* object)
-{
-    if (!PyCapsule_IsValid(object, faceName)) {
-        PyErr_SetString(PyExc_TypeError, "expected an immutable ImplicitOCCT native-face handle");
-        return nullptr;
-    }
-    return static_cast<const TopoDS_Face*>(PyCapsule_GetPointer(object, faceName));
-}
-
-bool point(PyObject* object, gp_Pnt& result)
-{
-    Object sequence(PySequence_Fast(object, "expected three coordinates"));
-    if (!sequence) {
-        return false;
-    }
-    if (PySequence_Fast_GET_SIZE(sequence.get()) != 3) {
-        PyErr_SetString(PyExc_ValueError, "expected three coordinates");
-        return false;
-    }
-    double xyz[3];
-    for (int i = 0; i < 3; ++i) {
-        xyz[i] = PyFloat_AsDouble(PySequence_Fast_GET_ITEM(sequence.get(), i));
-        if (PyErr_Occurred()) {
-            return false;
-        }
-        if (!std::isfinite(xyz[i])) {
-            PyErr_SetString(PyExc_ValueError, "coordinates must be finite");
-            return false;
-        }
-    }
-    result.SetCoord(xyz[0], xyz[1], xyz[2]);
-    return true;
-}
-
-PyObject* xyz(const gp_XYZ& p)
-{
-    return Py_BuildValue("(ddd)", p.X(), p.Y(), p.Z());
-}
-bool set(PyObject* dictionary, const char* key, PyObject* value)
-{
-    Object owned(value);
-    return owned && PyDict_SetItemString(dictionary, key, owned.get()) == 0;
-}
-
-template<PyObject* (*Function)(PyObject*)>
-PyObject* checked(PyObject*, PyObject* args)
-{
-    try {
-        return Function(args);
-    }
-    catch (const Standard_NotImplemented& error) {
-        PyErr_SetString(PyExc_NotImplementedError, error.what());
-    }
-    catch (const Standard_DomainError& error) {
-        PyErr_SetString(PyExc_ValueError, error.what());
-    }
-    catch (const Standard_Failure& error) {
-        PyErr_SetString(PyExc_RuntimeError, error.what());
-    }
-    catch (const std::bad_alloc&) {
-        return PyErr_NoMemory();
-    }
-    catch (const std::exception& error) {
-        PyErr_SetString(PyExc_RuntimeError, error.what());
-    }
-    catch (...) {
-        PyErr_SetString(PyExc_RuntimeError, "unknown native implicit-face failure");
-    }
-    return nullptr;
-}
-
 PyObject* sphere(PyObject* args)
 {
     PyObject* center;
@@ -2714,41 +2617,6 @@ PyObject* buildMixedSolids(PyObject* args)
     return result.release();
 }
 
-constexpr const char* solidJobName = "ImplicitOCCT.NativeSolidJob.v1";
-using SolidJobPtr = std::shared_ptr<Implicit::NativeSolidJob>;
-
-void destroySolidJob(PyObject* capsule)
-{
-    if (PyCapsule_IsValid(capsule, solidJobName)) {
-        auto* job = static_cast<SolidJobPtr*>(PyCapsule_GetPointer(capsule, solidJobName));
-        (*job)->cancel();
-        delete job;
-    }
-}
-
-SolidJobPtr readSolidJob(PyObject* args)
-{
-    PyObject* object;
-    if (!PyArg_ParseTuple(args, "O", &object)) { return {}; }
-    if (!PyCapsule_IsValid(object, solidJobName)) {
-        PyErr_SetString(PyExc_TypeError, "expected a native geometry job handle");
-        return {};
-    }
-    return *static_cast<SolidJobPtr*>(PyCapsule_GetPointer(object, solidJobName));
-}
-
-PyObject* ownNativeJob(Implicit::NativeSolidRequest request)
-{
-    auto job = std::make_unique<SolidJobPtr>(Implicit::submitNativeSolid(std::move(request)));
-    PyObject* capsule = PyCapsule_New(job.get(), solidJobName, destroySolidJob);
-    if (!capsule) {
-        (*job)->cancel();
-        return nullptr;
-    }
-    job.release();
-    return capsule;
-}
-
 PyObject* submitNativeJob(PyObject* object, Implicit::NativeSolidRequest request)
 {
     if (!PyCapsule_IsValid(object, boundaryName)) {
@@ -2883,7 +2751,7 @@ PyObject* takeSolidJob(PyObject* args)
 {
     const auto job = readSolidJob(args);
     if (!job) { return nullptr; }
-    if (job->isSurfaceJob() || job->isBoundaryJob() || job->isCylinderJob()) {
+    if (job->isSurfaceJob() || job->isBoundaryJob() || job->isCylinderJob() || job->isTrimJob()) {
         PyErr_SetString(PyExc_TypeError, "expected a solid-construction job");
         return nullptr;
     }
@@ -3831,8 +3699,9 @@ PyModuleDef definition = {
 
 PyMODINIT_FUNC PyInit__ImplicitOCCT()
 {
-    Object module(PyModule_Create(&definition));
+    Implicit::Bindings::Object module(PyModule_Create(&definition));
     if (!module
+        || PyModule_AddFunctions(module.get(), Implicit::Bindings::TrimMethods) < 0
         || PyModule_AddStringConstant(module.get(), "kernel_version", OCC_VERSION_COMPLETE) < 0) {
         return nullptr;
     }

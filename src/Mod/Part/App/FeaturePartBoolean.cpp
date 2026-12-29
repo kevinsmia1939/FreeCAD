@@ -126,6 +126,9 @@ App::DocumentObjectExecReturn* Boolean::execute()
         auto base = Base.getValue();
         auto tool = Tool.getValue();
 
+        if (containsImplicitGeometry(base) || containsImplicitGeometry(tool)) {
+            return rejectImplicitInput();
+        }
         if (!base || !tool) {
             return new App::DocumentObjectExecReturn("Linked object is not a Part object");
         }

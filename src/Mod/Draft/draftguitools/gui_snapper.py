@@ -98,6 +98,7 @@ class Snapper:
         self.toolbar = None
         self.lastObj = []
         self.lastObjSubelements = []
+        self._intersectionRefs = {}
         self.radius = 0
         self.constraintAxis = None
         self.basepoint = None
@@ -371,7 +372,10 @@ class Snapper:
         parent = self.snapInfo.get("ParentObject", None)
         if parent:
             subname = self.snapInfo["SubName"]
-            obj = parent.getSubObject(subname, retType=1)
+            try:
+                obj = parent.getSubObject(subname, retType=1)
+            except (ValueError, RuntimeError, ReferenceError):
+                return None
         else:
             obj = App.ActiveDocument.getObject(self.snapInfo["Object"])
             parent = obj
@@ -390,13 +394,21 @@ class Snapper:
         point = App.Vector(self.snapInfo["x"], self.snapInfo["y"], self.snapInfo["z"])
         comp = self.snapInfo["Component"]
         target = obj.getLinkedObject(True)
-        native_geometry = ("Geometry" in target.PropertiesList and target.getTypeIdOfProperty("Geometry") in
-                           ("Implicit::PropertyNativeGeometry", "Implicit::PropertyNativeSolidGeometry"))
+        if not target:
+            return None
+        kind = (target.getTypeIdOfProperty("Geometry")
+                if "Geometry" in target.PropertiesList else "")
+        native_geometry = kind in ("Implicit::PropertyNativeGeometry",
+                                   "Implicit::PropertyNativeSolidGeometry",
+                                   "Implicit::PropertyNativeTrimGeometry")
+        self._intersectionRefs.pop(obj.Name, None)
         if not native_geometry:
             shape = Part.getShape(parent, subname, needSubElement=True, noElementMap=True)
 
         if native_geometry:
             snaps.extend(self.snapToNative(parent, subname, point))
+            if kind == "Implicit::PropertyNativeTrimGeometry" and comp.startswith("Face"):
+                snaps.extend(self.snapToNativeIntersection(parent, subname, obj))
 
         elif not shape.isNull():
             snaps.extend(self.snapToSpecials(obj, lastpoint, eline))
@@ -414,6 +426,7 @@ class Snapper:
                     # we are snapping to an edge
                     if shape.ShapeType == "Edge":
                         edge = shape
+                        snaps.extend(self.snapToNativeIntersection(parent, subname, obj, edge))
                         snaps.extend(self.snapToNear(edge, point))
                         snaps.extend(self.snapToEndpoints(edge))
                         snaps.extend(self.snapToMidpoint(edge))
@@ -485,6 +498,7 @@ class Snapper:
         self.lastObj.append(obj.Name)
         self.lastObjSubelements.append(subname.split(".")[-1])
         if len(self.lastObj) > 8:
+            self._intersectionRefs.pop(self.lastObj[0], None)
             self.lastObj = self.lastObj[-8:]
             self.lastObjSubelements = self.lastObjSubelements[-8:]
 
@@ -786,7 +800,15 @@ class Snapper:
         snaps = []
         try:
             import Implicit
-            geometry = parent.getSubObject(subname)
+            leaf = parent.getSubObject(subname, retType=1)
+            target = leaf.getLinkedObject(True)
+            if ("Geometry" in target.PropertiesList
+                    and target.getTypeIdOfProperty("Geometry") == "Implicit::PropertyNativeTrimGeometry"):
+                from ImplicitConsumers import select
+                # Check the whole live path, including every individual link.
+                geometry = select(parent, subname).geometry
+            else:
+                geometry = parent.getSubObject(subname)
             if geometry is None:
                 return snaps
             for mode, marker in (("Endpoint", "endpoint"), ("Midpoint", "midpoint"), ("Near", "passive")):
@@ -1085,6 +1107,66 @@ class Snapper:
             snaps.append([pos, "center", c])
         return snaps
 
+    def snapToNativeIntersection(self, parent, subname, obj, line=None):
+        """Intersect a finite straight edge and a selected native trim face.
+
+        Keep paths in the same eight-object history as regular snapping.
+        Resolve placements on each query, including paths through links.
+        """
+        if not self.isEnabled("Intersection"):
+            return []
+        errors = (ImportError, AttributeError, IndexError, TypeError, ValueError,
+                  RuntimeError, ReferenceError, Part.OCCError)
+        native = line is None
+        try:
+            if native:
+                from ImplicitConsumers import select
+                face = select(parent, subname)
+                face.require("Intersection")
+                subname = face.path
+            elif not isinstance(line.Curve, (Part.Line, Part.LineSegment)):
+                return []
+            self._intersectionRefs[obj.Name] = (parent, subname, obj.getLinkedObject(True), native)
+        except errors:
+            return []
+
+        snaps = []
+        for name in self.lastObj:
+            ref = self._intersectionRefs.get(name)
+            if not ref or native == ref[3]:
+                continue
+            root, path, target, _ = ref
+            try:
+                if root.Document != App.ActiveDocument or not root.ViewObject.Visibility:
+                    continue
+                leaf = root.getSubObject(path, retType=1)
+                if (not leaf or leaf.getLinkedObject(True) != target or not target.isValid()
+                        or not getattr(leaf.ViewObject, "Selectable", True)):
+                    continue
+                # A hidden source can still have a visible App::Link. Check
+                # the selected instance path, not the linked source view.
+                if any(not item.ViewObject.Visibility for item in root.getSubObjectList(path)):
+                    continue
+                if native:
+                    edge = Part.getShape(root, path, needSubElement=True, noElementMap=True)
+                    if edge.isNull() or edge.ShapeType != "Edge":
+                        continue
+                    if not isinstance(edge.Curve, (Part.Line, Part.LineSegment)):
+                        continue
+                else:
+                    from ImplicitConsumers import select
+                    face = select(root, path)
+                    edge = line
+                if len(edge.Vertexes) != 2:
+                    continue
+                a, b = (tuple(vertex.Point) for vertex in edge.Vertexes)
+                for coords in face.intersect(a, b):
+                    candidate = App.Vector(*coords)
+                    snaps.append([candidate, "intersection", self.toWP(candidate)])
+            except errors:
+                continue
+        return snaps
+
     def snapToIntersection(self, shape):
         """Return a list of intersection snap locations."""
         snaps = []
@@ -1347,6 +1429,7 @@ class Snapper:
         self.holdPoints = []
         self.lastObj = []
         self.lastObjSubelements = []
+        self._intersectionRefs.clear()
 
         if hasattr(App, "activeDraftCommand") and App.activeDraftCommand:
             return

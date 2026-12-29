@@ -56,6 +56,7 @@
 #include <Gui/WaitCursor.h>
 
 #include <Mod/Part/App/Datums.h>
+#include <Mod/Part/App/GeometryRepresentation.h>
 #include <Mod/Part/App/Part2DObject.h>
 
 #include "BoxSelection.h"
@@ -79,25 +80,41 @@ namespace
 {
 // Implicit is optional. Recognize its representations without linking PartGui
 // to the experimental kernel, before any generic Part shape/BOP access.
-bool dispatchNativeBoolean(const std::vector<Gui::SelectionObject>& selection, const char* operation)
+bool hasImplicitInput(const std::vector<Gui::SelectionObject>& selection)
 {
     for (const auto& item : selection) {
-        const auto* obj = item.getObject();
-        const auto* linked = obj ? obj->getLinkedObject(true) : nullptr;
-        if (!linked) {
-            continue;
-        }
-        const auto* geometry = linked->getPropertyByName("Geometry");
-        const auto propertyType = geometry ? geometry->getTypeId().getName() : std::string_view {};
-        if (linked->getTypeId().getName().starts_with("Implicit::")
-            || propertyType == "Implicit::PropertyNativeGeometry"
-            || propertyType == "Implicit::PropertyNativeSolidGeometry") {
-            Gui::Command::doCommand(Gui::Command::Gui,
-                "import ImplicitPartBoolean\nImplicitPartBoolean.dispatch('%s')", operation);
+        if (Part::containsImplicitGeometry(item.getObject())) {
             return true;
         }
     }
     return false;
+}
+
+bool dispatchNativeBoolean(const std::vector<Gui::SelectionObject>& selection, const char* operation)
+{
+    if (!hasImplicitInput(selection)) {
+        return false;
+    }
+    Gui::Command::doCommand(
+        Gui::Command::Gui,
+        "import ImplicitPartBoolean\nImplicitPartBoolean.dispatch('%s')",
+        operation
+    );
+    return true;
+}
+
+bool rejectImplicitInput(const std::vector<Gui::SelectionObject>& selection)
+{
+    if (!hasImplicitInput(selection)) {
+        return false;
+    }
+    Base::Console().error(
+        "{}\n",
+        QObject::tr("This command needs conventional Part shapes. Create a native reference "
+                    "to an edge or a conventional cap first.")
+            .toStdString()
+    );
+    return true;
 }
 }
 
@@ -976,11 +993,15 @@ CmdPartCompound::CmdPartCompound()
 void CmdPartCompound::activated(int iMsg)
 {
     Q_UNUSED(iMsg);
-    unsigned int n = getSelection().countObjectsOfType<App::DocumentObject>(
+    const auto selection = getSelection().getSelectionEx(
         nullptr,
+        App::DocumentObject::getClassTypeId(),
         Gui::ResolveMode::FollowLink
     );
-    if (n < 1) {
+    if (rejectImplicitInput(selection)) {
+        return;
+    }
+    if (selection.empty()) {
         QMessageBox::warning(
             Gui::getMainWindow(),
             QObject::tr("Wrong Selection"),
@@ -1043,6 +1064,9 @@ void CmdPartSection::activated(int iMsg)
         App::DocumentObject::getClassTypeId(),
         Gui::ResolveMode::FollowLink
     );
+    if (rejectImplicitInput(Sel)) {
+        return;
+    }
     if (Sel.size() != 2) {
         QMessageBox::warning(
             Gui::getMainWindow(),

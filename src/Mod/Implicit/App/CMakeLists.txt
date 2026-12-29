@@ -22,17 +22,23 @@ add_library(Implicit SHARED ${Implicit_SRCS})
 
 # Never build/load native OCCT 8 face code against the OCCT 7 compatibility ABI.
 if(FREECAD_OCCT_BUILD_DIR AND OCC_VERSION_STRING VERSION_GREATER_EQUAL 8.0.0)
-    target_sources(Implicit PRIVATE NativeGeometry.h NativeGeometry.cpp CylinderGeometry.h CylinderGeometry.cpp CylinderBoundary.h)
+    target_sources(Implicit PRIVATE NativeGeometry.h NativeGeometry.cpp CylinderGeometry.h CylinderGeometry.cpp
+        CylinderBoundary.h TrimGeometry.h TrimGeometry.cpp TrimNaming.cpp
+        TrimIntersection.cpp TrimCapsule.h)
+    if(BUILD_PART AND IMPLICIT_OCCT_SOURCE_DIR)
+        target_sources(Implicit PRIVATE NativeReference.h NativeReference.cpp)
+    endif()
     target_compile_definitions(Implicit PRIVATE IMPLICIT_WITH_NATIVE_GEOMETRY)
     target_include_directories(Implicit SYSTEM PRIVATE ${OCC_INCLUDE_DIR})
     find_package(Threads REQUIRED)
     add_library(ImplicitNativeWork SHARED NativeSolidJob.cpp NativeSolidJob.h
         CheckedDisplay.cpp CheckedDisplay.h CylinderPreview.cpp CylinderPreview.h
+        NativeTrim.cpp NativeTrim.h TrimCarrier.cpp TrimContacts.h TrimDisplay.cpp TrimDisplay.h
         PreviewContacts.h NativeWorkExport.h)
     target_include_directories(ImplicitNativeWork PUBLIC
         ${CMAKE_BINARY_DIR} ${CMAKE_BINARY_DIR}/src ${CMAKE_SOURCE_DIR}/src)
     target_include_directories(ImplicitNativeWork SYSTEM PUBLIC ${OCC_INCLUDE_DIR})
-    target_link_libraries(ImplicitNativeWork PUBLIC FreeCADApp TKTopAlgo TKMesh Threads::Threads)
+    target_link_libraries(ImplicitNativeWork PUBLIC FreeCADApp TKTopAlgo TKMesh Threads::Threads PRIVATE TKBO)
     target_compile_warn_error(ImplicitNativeWork)
     set_bin_dir(ImplicitNativeWork)
     install(TARGETS ImplicitNativeWork DESTINATION ${CMAKE_INSTALL_LIBDIR})
@@ -45,12 +51,22 @@ if(FREECAD_OCCT_BUILD_DIR AND OCC_VERSION_STRING VERSION_GREATER_EQUAL 8.0.0)
     target_link_libraries(ImplicitCylinderWorkTests Implicit)
     set_target_properties(ImplicitCylinderWorkTests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-    if(NOT EXISTS "${OCC_INCLUDE_DIR}/BRep_ImplicitTool.hxx")
-        message(FATAL_ERROR "Selected OCCT build lacks native implicit faces")
+    if(NOT EXISTS "${OCC_INCLUDE_DIR}/BRep_ImplicitTool.hxx"
+       OR NOT EXISTS "${OCC_INCLUDE_DIR}/BRepClass3d_ImplicitTrim.hxx"
+       OR NOT EXISTS "${OCC_INCLUDE_DIR}/BRepClass3d_ImplicitBody.hxx"
+       OR NOT EXISTS "${OCC_INCLUDE_DIR}/BRepClass3d_ImplicitTrimIO.hxx")
+        message(FATAL_ERROR "Selected OCCT build lacks native implicit face or solid support")
     endif()
-    add_library(_ImplicitOCCT SHARED AppNativeOCCT.cpp)
+    add_library(_ImplicitOCCT SHARED AppNativeOCCT.cpp NativeBindings.h
+        TrimBindings.cpp TrimCapsule.h)
     target_include_directories(_ImplicitOCCT SYSTEM PRIVATE ${OCC_INCLUDE_DIR})
     target_link_libraries(_ImplicitOCCT PRIVATE ImplicitNativeWork Python3::Python)
+    if(BUILD_PART)
+        target_link_libraries(_ImplicitOCCT PRIVATE Part)
+        target_compile_definitions(_ImplicitOCCT PRIVATE IMPLICIT_WITH_PART_BRIDGE)
+        target_include_directories(_ImplicitOCCT PRIVATE
+            ${CMAKE_BINARY_DIR} ${CMAKE_BINARY_DIR}/src ${CMAKE_SOURCE_DIR}/src)
+    endif()
     target_compile_warn_error(_ImplicitOCCT)
     set_bin_dir(_ImplicitOCCT)
     set_python_prefix_suffix(_ImplicitOCCT)

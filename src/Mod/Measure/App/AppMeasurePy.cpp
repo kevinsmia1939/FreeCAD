@@ -86,7 +86,7 @@ public:
             &Module::getLocatedTopoShape,
             "Part.TopoShape = Measure.getLocatedTopoShape(DocumentObject, longSubElement) Resolves "
             "the net placement of DocumentObject and returns the object's shape/subshape with the "
-            "net placement applied.  Link scaling operations along the path are also applied."
+            "net placement applied. Native providers return a null shape for unsupported selections."
         );
         initialize("This is a module for measuring");  // register with Python
     }
@@ -134,31 +134,22 @@ private:
     Py::Object getLocatedTopoShape(const Py::Tuple& args)
     {
         PyObject* pyRootObject {nullptr};
-        PyObject* pyLeafSubName {nullptr};
-        App::DocumentObject* rootObject {nullptr};
-        std::string leafSub;
-        if (!PyArg_ParseTuple(args.ptr(), "OO", &pyRootObject, &pyLeafSubName)) {
-            throw Py::TypeError("expected (rootObject, subname");
+        const char* leafSub {nullptr};
+        if (!PyArg_ParseTuple(args.ptr(), "O!s", &App::DocumentObjectPy::Type, &pyRootObject, &leafSub)) {
+            throw Py::Exception();
         }
-
-        if (PyObject_TypeCheck(pyRootObject, &(App::DocumentObjectPy::Type))) {
-            rootObject = static_cast<App::DocumentObjectPy*>(pyRootObject)->getDocumentObjectPtr();
-        }
-
-        if (PyUnicode_Check(pyLeafSubName)) {
-            leafSub = PyUnicode_AsUTF8(pyLeafSubName);
-        }
-
+        auto* rootObject = static_cast<App::DocumentObjectPy*>(pyRootObject)->getDocumentObjectPtr();
         if (!rootObject) {
             return Py::None();
         }
-
-        // this is on the stack
-        auto temp = ShapeFinder::getLocatedShape(*rootObject, leafSub);
-        // need new in here to make the twin object on the heap
-        auto topoShapePy = new Part::TopoShapePy(new Part::TopoShape(temp));
-        return Py::asObject(topoShapePy);
+        auto shape = ShapeFinder::getLocatedTopoShape(*rootObject, leafSub);
+        return Py::asObject(new Part::TopoShapePy(new Part::TopoShape(shape)));
     }
 };
+
+PyObject* initModule()
+{
+    return Base::Interpreter().addModule(new Module);
+}
 
 }  // namespace Measure

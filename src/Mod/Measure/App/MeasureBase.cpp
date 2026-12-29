@@ -22,6 +22,9 @@
 #include <Mod/Measure/MeasureGlobal.h>
 
 #include <App/PropertyGeo.h>
+#include <App/PropertyLinks.h>
+#include <App/ElementNamingUtils.h>
+#include <Mod/Part/App/MeasureClient.h>
 #include <Base/PlacementPy.h>
 #include <App/FeaturePythonPyImp.h>
 #include <App/DocumentObjectPy.h>
@@ -218,10 +221,46 @@ std::string MeasureBase::getResultString()
     return {};
 }
 
+bool MeasureBase::geometryPending()
+{
+    for (const auto& name : getInputProps()) {
+        const auto* link = dynamic_cast<const App::PropertyLinkBase*>(getPropertyByName(name.c_str()));
+        if (!link) {
+            continue;
+        }
+        // Resolve just the object path. An unpublished subelement cannot
+        // supply a shape, but its owner still knows whether it is ready.
+        for (const auto& [root, paths] : link->linkedElements()) {
+            if (!root) {
+                continue;
+            }
+            for (const auto& path : paths) {
+                const auto* element = Data::findElementName(path.c_str());
+                if (!element || !*element) {
+                    continue;
+                }
+                const auto prefix = path.substr(0, element - path.c_str());
+                const auto* leaf = root->getSubObject(prefix.c_str());
+                const auto* target = leaf ? leaf->getLinkedObject(true) : nullptr;
+                const auto* provider = dynamic_cast<const Part::MeasureShapeProvider*>(target);
+                if (provider && !provider->hasMeasureGeometry()) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 void MeasureBase::onDocumentRestored()
 {
-    // Force recompute the measurement
-    recompute();
+    // No saved measurement is authoritative while its input is unavailable.
+    if (auto* deferred = dynamic_cast<App::DeferredRecompute*>(this);
+        deferred && deferred->mustWaitForInputs()) {
+        setError();
+        return;
+    }
+    delete recompute();
 }
 
 bool Measure::isDatum(const App::DocumentObject& ob)

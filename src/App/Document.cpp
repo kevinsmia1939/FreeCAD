@@ -68,6 +68,7 @@
 #include <Base/UnitsApi.h>
 
 #include "Document.h"
+#include "DeferredRecompute.h"
 #include "private/DocumentP.h"
 #include "Application.h"
 #include "AutoTransaction.h"
@@ -2281,6 +2282,7 @@ bool Document::afterRestore(const std::vector<DocumentObject*>& objArray, bool c
         if (objSet.find(obj) == objSet.end()) {
             continue;
         }
+        bool deferred = false;
         try {
             for (auto prop : propMap[obj]) {
                 prop->onContainerRestored();
@@ -2294,6 +2296,16 @@ bool Document::afterRestore(const std::vector<DocumentObject*>& objArray, bool c
                 d->addRecomputeLog(returnCode);
             }
             obj->onDocumentRestored();
+            // The input graph is restored in dependency order. A consumer's
+            // saved output may outlive its input (e.g. a Part extrusion of a
+            // reference awaiting native validation). Withdraw it even when
+            // a failed producer will never request another recompute.
+            if (auto* consumer = dynamic_cast<DeferredRecompute*>(obj);
+                consumer && consumer->mustWaitForInputs()) {
+                deferred = true;
+                obj->setError();
+                consumer->onRecomputeDeferred();
+            }
             if (touched) {
                 d->touchedObjs.insert(obj);
             }
@@ -2355,6 +2367,11 @@ bool Document::afterRestore(const std::vector<DocumentObject*>& objArray, bool c
             obj->purgeTouched();
         }
 
+        // purgeTouched also resets Enforce. Keep the retry independent of
+        // document modification flags and of the link's current index.
+        if (deferred) {
+            obj->setStatus(ObjectStatus::Enforce, true);
+        }
         signalFinishRestoreObject(*obj);
     }
 
@@ -2949,12 +2966,33 @@ int Document::recompute(const std::vector<DocumentObject*>& objs,
             FC_LOG("Recompute pass " << passes);
             for (; idx < topoSortedObjects.size(); ++idx) {
                 auto obj = topoSortedObjects[idx];
-                if (!obj->isAttachedToDocument() || filter.find(obj) != filter.end()) {
+                if (!obj->isAttachedToDocument()) {
                     continue;
                 }
-                // ask the object if it should be recomputed
+                // A background producer can deliberately withdraw geometry
+                // while computing a replacement. Keep its consumers invalid
+                // and queued for the next recompute, without reporting a
+                // spurious execution failure. A filtered consumer has an
+                // unavailable ancestor even if a broken link can no longer
+                // identify that producer through mustWaitForInputs().
+                const bool filtered = filter.contains(obj);
+                const bool requested = !filtered && obj->mustRecompute();
+                if (auto* consumer = dynamic_cast<DeferredRecompute*>(obj);
+                    consumer && (filtered || (requested && consumer->mustWaitForInputs()))) {
+                    consumer->onRecomputeDeferred();
+                    obj->setError();
+                    obj->setStatus(ObjectStatus::Enforce, true);
+                    if (!filtered) {
+                        obj->getInListEx(filter, true);
+                        filter.insert(obj);
+                    }
+                    continue;
+                }
+                if (filtered) {
+                    continue;
+                }
                 bool doRecompute = false;
-                if (obj->mustRecompute()) {
+                if (requested) {
                     doRecompute = true;
                     ++objectCount;
                     int res = _recomputeFeature(obj);

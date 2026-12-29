@@ -360,6 +360,7 @@ SET(FreeCADApp_HPP_SRCS
     MappedName.h
     MappedElement.h
     Material.h
+    DeferredRecompute.h
     MeasureManager.h
     Metadata.h
     ElementNamingUtils.h

@@ -8,6 +8,7 @@ explicit versioned OCCT I/O, including box-exclusion and cylinder query masks;
 unsupported trim topology rejects rather than losing geometry. Query residuals
 have field units, ray brackets/model tolerances mm.
 """
+from math import isfinite
 from pathlib import Path
 from importlib.util import find_spec
 import Part
@@ -70,6 +71,118 @@ from _ImplicitOCCT import qualify_stored_cylinder_geometry, inspect_stored_cylin
 from _ImplicitOCCT import bound_stored_cylinder_volume as _bound_stored_cylinder_volume
 from _ImplicitOCCT import qualify_stored_cylinder_solid as _qualify_stored_cylinder_solid
 from _ImplicitOCCT import inspect_qualified_stored_cylinder_solid
+from _ImplicitOCCT import (bounded_sphere, placed_field, sphere_contact as _sphere_contact,
+                           native_trim as _native_trim, start_trim_job as _start_trim_job,
+                           take_trim_job, trim_display, trim_contact_display, trim_inputs,
+                           inspect_trim, trim_history,
+                           trim_face, trim_edge, trim_vertex, trim_contact_vertex, trim_contact_edge,
+                           classify_trim, query_trim_solid as _query_trim_solid,
+                           freeze_carrier as _freeze_carrier, trim_support as _trim_support,
+                           carrier_record as _carrier_record)
+
+
+def sphere_contact(left, right, operation=None):
+    """Classify two implicit spheres or resolve a proven point tangency.
+
+    The point of contact is separate from the regularized material boundary.
+    Face provenance uses 0 for left and 1 for right as in boolean_faces().
+    """
+    if operation is None:
+        return _sphere_contact(left, right)
+    return _sphere_contact(left, right, operation)
+
+
+def _solid_options(build_solid, volume_tolerance, maximum_volume_cells=1000000,
+                   maximum_contact_tests=80000000):
+    """Check inputs before a property assignment can coerce a bool to a number."""
+    if not isinstance(build_solid, bool):
+        raise TypeError("Build Solid must be a boolean")
+    if isinstance(volume_tolerance, bool) or not isinstance(volume_tolerance, (int, float)):
+        raise TypeError("Expected a numeric volume tolerance in mm³")
+    if not isfinite(volume_tolerance) or volume_tolerance < 0:
+        raise ValueError("Volume tolerance must be finite and nonnegative")
+    if type(maximum_volume_cells) is not int or not 1 <= maximum_volume_cells <= 4000000:
+        raise ValueError("Maximum volume cells must be an integer from 1 to 4000000")
+    if type(maximum_contact_tests) is not int or not 1 <= maximum_contact_tests <= 400000000:
+        raise ValueError("Maximum solid tests must be an integer from 1 to 400000000")
+    limits = (float(volume_tolerance), maximum_volume_cells, maximum_contact_tests)
+    if build_solid:
+        return (limits,)
+    if limits != (0., 1000000, 80000000):
+        raise ValueError("Solid limits require build_solid=True or native_body()")
+    return ()
+
+
+def trim_arguments(left, right, operation="common", tolerance=.1, maximum_depth=18,
+                   maximum_cells=4000000, maximum_triangles=600000, maximum_cover_cells=2000000,
+                   *, build_solid=False, volume_tolerance=0., maximum_volume_cells=1000000,
+                   maximum_contact_tests=80000000, _shared_placement=False):
+    """Freeze a single conventional solid and one immutable field for the worker."""
+    first = not isinstance(left, Part.Shape)
+    field, solid = (left, right) if first else (right, left)
+    solid = _single_solid(solid)
+    if isinstance(field, Part.Shape):
+        raise TypeError("Select one primitive implicit field and one Part solid")
+    if operation not in ("common", "cut") or (operation == "cut" and first):
+        raise ValueError("Expected Common in either order or Cut with the solid first")
+    options = _solid_options(build_solid, volume_tolerance, maximum_volume_cells, maximum_contact_tests)
+    return (field, _freeze_carrier(solid), operation, first, tolerance,
+            maximum_depth, maximum_cells, maximum_triangles, maximum_cover_cells, _shared_placement,
+            *options)
+
+
+def _single_solid(solid):
+    # A conventional Part Cut commonly wraps the only result solid in a
+    # compound. Keep its placement and reject additional children of any
+    # kind. Taking Solids[0] could silently discard a second region or wire.
+    while (isinstance(solid, Part.Shape) and not solid.isNull()
+           and solid.ShapeType in ("Compound", "CompSolid")):
+        children = solid.childShapes()
+        if len(children) != 1:
+            raise TypeError("Select exactly one conventional solid without extra shapes")
+        solid = children[0]
+    if not isinstance(solid, Part.Shape) or solid.isNull() or solid.ShapeType != "Solid":
+        raise TypeError("Select one primitive implicit field and one Part solid")
+    return solid
+
+
+def native_trim(left, right, operation="common", **settings):
+    """Native trimmed boundary of F<=0 Common solid or solid Cut F<=0.
+
+    Face, edge, vertex, region and component labels are one-based. A source
+    of zero denotes the field. The positive labels are carrier face numbers.
+    The result has shared native topology and a disposable checked display.
+    Request build_solid=True to qualify material using the native body builder.
+    """
+    return _native_trim(*trim_arguments(left, right, operation, **settings))
+
+
+def native_body(left, right, operation="common", **settings):
+    """Build and validate native material solids using the original operands.
+
+    volume_tolerance is the absolute interval width in mm³. Its default of
+    zero selects 1% of the carrier bounding box volume. Check inspect_trim()
+    for solids, shell ownership, clearances and bounds. An empty result has
+    material_validated=True, solid_validated=False and no solids. The returned
+    owner supports the trim API. It does not permit generic Part.Shape use.
+    """
+    return native_trim(left, right, operation, build_solid=True, **settings)
+
+
+def query_trim_solid(owner, point, tolerance=.1, solid=0):
+    """Classify a point against the union (0) or a one-based solid number.
+
+    The region identifies the solid containing the point or the boundary's
+    interior witness. Zero indicates no such assignment. Distances are mm.
+    """
+    if isinstance(solid, bool) or not isinstance(solid, int):
+        raise TypeError("Expected an integer solid index")
+    return _query_trim_solid(owner, point, tolerance, solid)
+
+
+def start_trim_job(left, right, operation="common", **settings):
+    """Queue a private trim or, with build_solid=True, a qualified body."""
+    return _start_trim_job(*trim_arguments(left, right, operation, **settings))
 
 
 def _decode_cylinder_caps(result):

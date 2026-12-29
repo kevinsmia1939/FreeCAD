@@ -73,9 +73,13 @@ MeasureHandler MeasureManager::getMeasureHandler(const App::MeasureSelectionItem
 
     // Resolve App::Link
     App::DocumentObject* sub = objT.getSubObject();
-    if (sub->isDerivedFrom<App::Link>()) {
+    if (sub && sub->isDerivedFrom<App::Link>()) {
         auto link = static_cast<App::Link*>(sub);
         sub = link->getLinkedObject(true);
+    }
+    // A selected subelement can disappear during a live rebuild.
+    if (!sub) {
+        return {};
     }
 
     const auto className = sub->getTypeId().getName();

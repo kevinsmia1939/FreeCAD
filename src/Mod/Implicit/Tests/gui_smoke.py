@@ -27,7 +27,19 @@ def named(root, name):
 def main():
     # Exercise the focused workbench and persisted dimensional expressions.
     Gui.activateWorkbench("ImplicitModelingWorkbench")
-    Gui.runCommand("Implicit_Gyroid")  # Must also create a document when none exists.
+    # Both builds must be able to create a document from the field command.
+    # OCCT 7 has no native-face module and must expose only that choice.
+    if "Implicit_GyroidBoundary" in Gui.listCommands():
+        Gui.runCommand("Implicit_Gyroid")
+    else:
+        from PySide import QtWidgets
+        assert not {"Implicit_NativeGyroid", "Implicit_AddGyroid",
+                    "Implicit_TrimCommon", "Implicit_TrimCut"}.intersection(Gui.listCommands())
+        Gui.updateGui()
+        bar = Gui.getMainWindow().findChild(QtWidgets.QToolBar, "Implicit Modelling")
+        assert bar and bar.isVisible()
+        field = next(action for action in bar.actions() if action.objectName() == "Implicit_Gyroid")
+        bar.widgetForAction(field).click()
     gyroid_doc = App.ActiveDocument
     gyroid_doc.UndoMode = 1
     gyroid = gyroid_doc.Objects[-1]

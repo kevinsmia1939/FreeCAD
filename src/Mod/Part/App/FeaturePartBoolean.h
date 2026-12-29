@@ -28,6 +28,7 @@
 #include <App/PropertyLinks.h>
 
 #include <Mod/Part/PartGlobal.h>
+#include "GeometryRepresentation.h"
 
 #include "PartFeature.h"
 
@@ -36,7 +37,7 @@ class FCBRepAlgoAPI_BooleanOperation;
 namespace Part
 {
 
-class PartExport Boolean: public Part::Feature
+class PartExport Boolean: public Part::Feature, public ShapeConsumer
 {
     PROPERTY_HEADER_WITH_OVERRIDE(Part::Boolean);
 

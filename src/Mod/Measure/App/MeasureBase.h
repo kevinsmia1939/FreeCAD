@@ -27,6 +27,7 @@
 #include <memory>
 
 #include <App/DocumentObject.h>
+#include <App/DeferredRecompute.h>
 #include <App/MeasureManager.h>
 #include <App/DocumentObserver.h>
 #include <App/PropertyStandard.h>
@@ -80,13 +81,14 @@ private:
 
 protected:
     void onDocumentRestored() override;
+    bool geometryPending();
 };
 
 // Create a scriptable object based on MeasureBase
 using MeasurePython = App::FeaturePythonT<MeasureBase>;
 
 template<typename T>
-class MeasureExport MeasureBaseExtendable: public MeasureBase
+class MeasureExport MeasureBaseExtendable: public MeasureBase, public App::DeferredRecompute
 {
 
     using GeometryHandler = std::function<Part::MeasureInfoPtr(const App::SubObjectT&)>;
@@ -94,6 +96,11 @@ class MeasureExport MeasureBaseExtendable: public MeasureBase
 
 
 public:
+    bool mustWaitForInputs() override
+    {
+        return geometryPending();
+    }
+
     static void addGeometryHandler(const std::string& module, GeometryHandler callback)
     {
         _mGeometryHandlers[module] = callback;
@@ -121,6 +128,9 @@ public:
         if (sub->isDerivedFrom<App::Link>()) {
             auto link = static_cast<App::Link*>(sub);
             sub = link->getLinkedObject(true);
+            if (!sub) {
+                return nullptr;
+            }
         }
 
         // Get the Geometry handler based on the module

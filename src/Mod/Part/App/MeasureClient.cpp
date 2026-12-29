@@ -26,6 +26,8 @@
 
 #include <Mod/Part/PartGlobal.h>
 
+#include <cmath>
+#include <set>
 #include <string>
 
 #include <TopoDS.hxx>
@@ -56,6 +58,8 @@
 #include <App/MeasureManager.h>
 #include <App/DocumentObserver.h>
 #include <App/GeoFeature.h>
+#include <App/GeoFeatureGroupExtension.h>
+#include <App/Link.h>
 #include <Base/Console.h>
 #include <Base/Matrix.h>
 #include <Base/Rotation.h>
@@ -111,9 +115,94 @@ Base::Placement getPlacement(const App::SubObjectT& subject)
 
 }  // namespace
 
+std::optional<TopoDS_Shape> Part::MeasureClient::providedShape(
+    const App::DocumentObject* root,
+    const char* subName
+)
+{
+    if (!root || !root->isAttachedToDocument()) {
+        return TopoDS_Shape {};
+    }
+    try {
+        App::ElementNamePair names;
+        App::GeoFeature* feature = nullptr;
+        const char* element = nullptr;
+        App::GeoFeature::resolveElement(
+            root,
+            subName,
+            names,
+            false,
+            App::GeoFeature::Normal,
+            nullptr,
+            &element,
+            &feature
+        );
+        const auto* provider = dynamic_cast<const MeasureShapeProvider*>(feature);
+        if (!provider) {
+            if (feature && !feature->isDerivedFrom<Part::Feature>()
+                && feature->getTypeId().getName().starts_with("Implicit::")) {
+                return TopoDS_Shape {};
+            }
+            return std::nullopt;
+        }
+        if (feature->getDocument() != root->getDocument()) {
+            return TopoDS_Shape {};
+        }
+        // A composed transform can hide cancelling scales or reflections.
+        // Validate every instance along the selected path.
+        for (const auto* item : root->getSubObjectList(subName)) {
+            std::set<const App::DocumentObject*> visited;
+            while (item && item->isDerivedFrom<App::Link>()) {
+                const auto* link = item->getExtensionByType<App::LinkBaseExtension>(true);
+                if (!link || item->getDocument() != root->getDocument() || !item->isValid()
+                    || !visited.insert(item).second || link->_getElementCountValue()
+                    || link->getSubName() || !link->getSubElements().empty()) {
+                    return TopoDS_Shape {};
+                }
+                const auto scale = link->getScaleVector();
+                for (int i = 0; i < 3; ++i) {
+                    if (!std::isfinite(scale[i]) || std::abs(scale[i] - 1.) > 1.e-12) {
+                        return TopoDS_Shape {};
+                    }
+                }
+                item = item->getLinkedObject(false);
+            }
+        }
+        // Keep a mapped reference intact. Resolving its trailing numeric
+        // suffix in isolation could measure an entirely different edge.
+        Base::Matrix4D frame;
+        if (const auto* group = App::GeoFeatureGroupExtension::getGroupOfObject(root)) {
+            frame = App::GeoFeature::getGlobalPlacement(group).toMatrix();
+        }
+        if (!element || !*element || !feature->isValid()) {
+            return TopoDS_Shape {};
+        }
+        // A subelement lookup returns the public path frame, which may omit
+        // inner links. Resolve the whole object first and then accumulate the
+        // private link chain once, as in DocumentObjectPy::LinkAndMatrix.
+        const std::string prefix(subName, element);
+        const auto* instance = root->getSubObject(prefix.c_str(), nullptr, &frame);
+        if (!instance || instance->getLinkedObject(true, &frame, false) != feature) {
+            return TopoDS_Shape {};
+        }
+        return provider->copyForMeasure(element, frame);
+    }
+    catch (const Base::Exception&) {
+        return TopoDS_Shape {};
+    }
+    catch (const Standard_Failure&) {
+        return TopoDS_Shape {};
+    }
+}
+
 TopoDS_Shape getLocatedShape(const App::SubObjectT& subject)
 {
-    App::DocumentObject* obj = subject.getSubObjectList().back();
+    if (auto provided
+        = MeasureClient::providedShape(subject.getObject(), subject.getSubName().c_str())) {
+        return *provided;
+    }
+    const auto path = subject.getSubObjectList();
+    App::DocumentObject* obj = path.empty() ? nullptr : path.back();
     if (!obj || !obj->getNameInDocument()) {
         return {};
     }
@@ -157,12 +246,18 @@ App::MeasureElementType PartMeasureTypeCb(App::DocumentObject* ob, const char* s
         return curve->NbPoles() == 2;
     };
 
-    TopoDS_Shape shape = Part::Feature::getShape(
-        ob,
-        Part::ShapeOption::NeedSubElement | Part::ShapeOption::ResolveLink
-            | Part::ShapeOption::Transform,
-        subName
-    );
+    auto provided = MeasureClient::providedShape(ob, subName);
+    if (provided && provided->IsNull()) {
+        return App::MeasureElementType::INVALID;
+    }
+    TopoDS_Shape shape = provided
+        ? *provided
+        : Part::Feature::getShape(
+              ob,
+              Part::ShapeOption::NeedSubElement | Part::ShapeOption::ResolveLink
+                  | Part::ShapeOption::Transform,
+              subName
+          );
 
     if (shape.IsNull()) {
         // failure here on loading document with existing measurement.
@@ -563,6 +658,7 @@ MeasureDistanceInfoPtr MeasureDistanceHandler(const App::SubObjectT& subject)
 void Part::MeasureClient::initialize()
 {
     App::MeasureManager::addMeasureHandler("Part", PartMeasureTypeCb);
+    App::MeasureManager::addMeasureHandler("Implicit", PartMeasureTypeCb);
 }
 
 Part::CallbackRegistrationList Part::MeasureClient::reportLengthCB()
@@ -572,6 +668,7 @@ Part::CallbackRegistrationList Part::MeasureClient::reportLengthCB()
     callbacks.emplace_back("PartDesign", "Length", MeasureLengthHandler);
     callbacks.emplace_back("Sketcher", "Length", MeasureLengthHandler);
     callbacks.emplace_back("Surface", "Length", MeasureLengthHandler);
+    callbacks.emplace_back("Implicit", "Length", MeasureLengthHandler);
     return callbacks;
 }
 
@@ -582,6 +679,7 @@ Part::CallbackRegistrationList Part::MeasureClient::reportPositionCB()
     callbacks.emplace_back("PartDesign", "Position", MeasurePositionHandler);
     callbacks.emplace_back("Sketcher", "Position", MeasurePositionHandler);
     callbacks.emplace_back("Surface", "Position", MeasurePositionHandler);
+    callbacks.emplace_back("Implicit", "Position", MeasurePositionHandler);
     return callbacks;
 }
 
@@ -592,6 +690,7 @@ Part::CallbackRegistrationList Part::MeasureClient::reportAreaCB()
     callbacks.emplace_back("PartDesign", "Area", MeasureAreaHandler);
     callbacks.emplace_back("Sketcher", "Area", MeasureAreaHandler);
     callbacks.emplace_back("Surface", "Area", MeasureAreaHandler);
+    callbacks.emplace_back("Implicit", "Area", MeasureAreaHandler);
     return callbacks;
 }
 
@@ -603,6 +702,7 @@ Part::CallbackRegistrationList Part::MeasureClient::reportAngleCB()
     callbacks.emplace_back("PartDesign", "Angle", MeasureAngleHandler);
     callbacks.emplace_back("Sketcher", "Angle", MeasureAngleHandler);
     callbacks.emplace_back("Surface", "Angle", MeasureAngleHandler);
+    callbacks.emplace_back("Implicit", "Angle", MeasureAngleHandler);
     return callbacks;
 }
 
@@ -614,6 +714,7 @@ Part::CallbackRegistrationList Part::MeasureClient::reportDistanceCB()
     callbacks.emplace_back("PartDesign", "Distance", MeasureDistanceHandler);
     callbacks.emplace_back("Sketcher", "Distance", MeasureDistanceHandler);
     callbacks.emplace_back("Surface", "Distance", MeasureDistanceHandler);
+    callbacks.emplace_back("Implicit", "Distance", MeasureDistanceHandler);
     return callbacks;
 }
 
@@ -625,5 +726,6 @@ Part::CallbackRegistrationList Part::MeasureClient::reportRadiusCB()
     callbacks.emplace_back("PartDesign", "Radius", MeasureRadiusHandler);
     callbacks.emplace_back("Sketcher", "Radius", MeasureRadiusHandler);
     callbacks.emplace_back("Surface", "Radius", MeasureRadiusHandler);
+    callbacks.emplace_back("Implicit", "Radius", MeasureRadiusHandler);
     return callbacks;
 }

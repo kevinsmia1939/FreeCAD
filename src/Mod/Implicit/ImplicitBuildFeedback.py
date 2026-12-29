@@ -102,7 +102,10 @@ class Watcher:
                     self.views.pop(identity, None)
                     continue
                 obj = proxy._view.Object
-                if obj.Document is None or obj.Document.getObject(obj.Name) is not obj:
+                # Undo or deletion can detach the object before the view
+                # provider is destroyed. Its Name then becomes None.
+                name = obj.Name
+                if not name or obj.Document is None or obj.Document.getObject(name) is not obj:
                     self.views.pop(identity, None)
                     continue
                 current = str(proxy._view.BuildFeedback)

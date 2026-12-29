@@ -129,6 +129,9 @@ App::DocumentObjectExecReturn* MultiCommon::execute()
 {
     std::vector<TopoShape> shapes;
     for (auto obj : Shapes.getValues()) {
+        if (containsImplicitGeometry(obj)) {
+            return rejectImplicitInput();
+        }
         TopoShape sh = Feature::getTopoShape(obj, ShapeOption::ResolveLink | ShapeOption::Transform);
         if (sh.isNull()) {
             return new App::DocumentObjectExecReturn("Input shape is null");

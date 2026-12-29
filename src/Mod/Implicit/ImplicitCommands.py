@@ -277,12 +277,13 @@ def inspect_selected():
 
 
 class Command:
-    def __init__(self, title, action):
+    def __init__(self, title, action, icon=""):
         self.title, self.action = title, action
+        self.icon = icon
 
     def GetResources(self):
         return {"MenuText": self.title, "ToolTip": self.title,
-                "Pixmap": GYROID_ICON if self.action in (create_gyroid, create_native_gyroid, create_topology_demo) else ""}
+                "Pixmap": GYROID_ICON if self.action in (create_gyroid, create_native_gyroid, create_topology_demo) else self.icon}
 
     def IsActive(self):
         return True
@@ -294,13 +295,24 @@ class Command:
             App.Console.PrintError(str(error) + "\n")
 
 
+class GyroidCommands:
+    def GetCommands(self):
+        return ("Implicit_GyroidBoundary", "Implicit_NativeGyroid", "Implicit_Gyroid")
+
+    def GetDefaultCommand(self):
+        return 0
+
+    def GetResources(self):
+        return {"Pixmap": GYROID_ICON, "MenuText": App.Qt.translate("Implicit", "Add gyroid"),
+                "ToolTip": App.Qt.translate("Implicit", "Add an editable gyroid boundary, solid or field")}
+
+
 def register():
     import ImplicitNative
     import ImplicitSection
     commands = [
         ("Implicit_Sphere", "Implicit sphere", lambda: primitive("sphere")),
         ("Implicit_Gyroid", "Add gyroid (10 mm cube)", create_gyroid),
-        ("Implicit_NativeGyroid", "Add native gyroid solid (10 mm cube)", create_native_gyroid),
         ("Implicit_Band", "Bounded gyroid band", lambda: primitive("band")),
         ("Implicit_BRep", "Live B-Rep field", brep_link),
         ("Implicit_Union", "Linked field union", lambda: boolean("union")),
@@ -322,6 +334,27 @@ def register():
     else:
         import ImplicitMixed
         import ImplicitSolid
+        import ImplicitPartBoolean
+        import ImplicitTrim
+        import ImplicitTrimEdit
+        import ImplicitReference
+        commands.append(("Implicit_EditNative",
+                         App.Qt.translate("Implicit", "Edit native geometry"),
+                         ImplicitTrimEdit.selected, "Std_UserEditModeDefault"))
+        commands.append(("Implicit_NativeReference",
+                         App.Qt.translate("Implicit", "Link a native edge, vertex or conventional cap"),
+                         ImplicitReference.selected, "LinkElement"))
+        commands.append(("Implicit_NativeGyroid",
+                         App.Qt.translate("Implicit", "Add native gyroid solid (10 mm cube)"),
+                         create_native_gyroid))
+        commands.append(("Implicit_GyroidBoundary",
+                         App.Qt.translate("Implicit", "Add editable gyroid boundary (10 mm cube)"),
+                         ImplicitTrim.create_gyroid, GYROID_ICON))
+        for operation, title in (("Common", "Common boundary of field and solid"),
+                                 ("Cut", "Cut field from solid boundary")):
+            name = "Implicit_Trim" + operation
+            action = lambda op=operation: ImplicitPartBoolean.dispatch(op, boundary_only=True)
+            commands.append((name, App.Qt.translate("Implicit", title), action, "Part_" + operation))
         commands.append(("Implicit_NativeSolid", "Build live native solid from boundary (experimental)",
                          ImplicitSolid.selected))
         commands.append(("Implicit_NativeSolidDemo", "Live native solid demo (experimental)", ImplicitSolid.demo))
@@ -337,6 +370,6 @@ def register():
             commands.append(("Implicit_OCCTMixed" + operation,
                              "Native gyroid/box " + operation + " (experimental boundary)",
                              lambda op=operation: ImplicitMixed.selected(op)))
-    for name, title, action in commands:
-        Gui.addCommand(name, Command(title, action))
-    return [name for name, _, _ in commands]
+    for name, *settings in commands:
+        Gui.addCommand(name, Command(*settings))
+    return [entry[0] for entry in commands]

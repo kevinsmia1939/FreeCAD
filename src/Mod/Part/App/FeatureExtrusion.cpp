@@ -397,6 +397,9 @@ void Extrusion::extrudeShape(TopoShape& result, const TopoShape& source, const E
 App::DocumentObjectExecReturn* Extrusion::execute()
 {
     App::DocumentObject* link = Base.getValue();
+    if (containsImplicitGeometry(link)) {
+        return rejectImplicitInput();
+    }
     if (!link) {
         return new App::DocumentObjectExecReturn("No object linked");
     }

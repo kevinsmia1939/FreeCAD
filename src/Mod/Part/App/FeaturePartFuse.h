@@ -25,6 +25,7 @@
 #pragma once
 
 #include <Mod/Part/PartGlobal.h>
+#include "GeometryRepresentation.h"
 
 #include "FeaturePartBoolean.h"
 
@@ -48,7 +49,7 @@ protected:
     //@}
 };
 
-class PartExport MultiFuse: public Part::Feature
+class PartExport MultiFuse: public Part::Feature, public ShapeConsumer
 {
     PROPERTY_HEADER_WITH_OVERRIDE(Part::MultiFuse);
 

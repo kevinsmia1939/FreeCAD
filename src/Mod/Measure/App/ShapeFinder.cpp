@@ -42,6 +42,7 @@
 #include <Base/Tools.h>
 
 #include <Mod/Part/App/PartFeature.h>
+#include <Mod/Part/App/MeasureClient.h>
 #include <Mod/Part/App/AttachExtension.h>
 #include <Mod/Part/App/Attacher.h>
 
@@ -104,6 +105,10 @@ ResolveResult ShapeFinder::resolveSelection(
 //       and ShapeFinder::getLinkAttachParent()
 TopoDS_Shape ShapeFinder::getLocatedShape(const App::DocumentObject& rootObject, const std::string& leafSub)
 {
+    if (auto provided = Part::MeasureClient::providedShape(&rootObject, leafSub.c_str())) {
+        return *provided;
+    }
+
     // point objects are weird.
     const std::string VertexTag {"Vertex"};
     const std::string PointTag {"Point"};
@@ -113,7 +118,7 @@ TopoDS_Shape ShapeFinder::getLocatedShape(const App::DocumentObject& rootObject,
     }
 
     ResolveResult resolved = resolveSelection(rootObject, leafSub);
-    App::DocumentObject* target = &resolved.getTarget();
+    App::DocumentObject* target = resolved.getTargetPtr();
     std::string shortSub = resolved.getShortSub();
     if (!target) {
         return {};
@@ -165,7 +170,7 @@ void ShapeFinder::crawlPlacementChain(
     std::string previousSub {};
     while (!currentSub.empty() && currentSub != previousSub) {
         auto resolved = resolveSelection(rootObject, currentSub);
-        auto target = &resolved.getTarget();
+        auto target = resolved.getTargetPtr();
         if (!target) {
             return;
         }

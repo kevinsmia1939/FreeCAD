@@ -172,14 +172,26 @@ SoBrepPointSet::~SoBrepPointSet()
     }
 }
 
+// Several SoPointSet nodes can share a coordinate buffer with edges and
+// surfaces. Only the default negative numPoints extends to its end.
+static int pointEndIndex(const SoPointSet& points, const SoCoordinateElement& coords)
+{
+    const int first = points.startIndex.getValue();
+    const int count = points.numPoints.getValue();
+    if (first < 0 || first >= coords.getNum()) {
+        return 0;
+    }
+    return count < 0 ? coords.getNum() : first + std::min(count, coords.getNum() - first);
+}
+
 void SoBrepPointSet::GLRender(SoGLRenderAction* action)
 {
     auto state = action->getState();
     selCounter.checkRenderCache(state);
 
     const SoCoordinateElement* coords = SoCoordinateElement::getInstance(state);
-    int num = coords->getNum() - this->startIndex.getValue();
-    if (num < 0) {
+    const int first = startIndex.getValue();
+    if (first < 0 || first >= pointEndIndex(*this, *coords)) {
         // Fixes: #0000545: Undo revolve causes crash 'illegal storage'
         return;
     }
@@ -331,7 +343,7 @@ void SoBrepPointSet::getBoundingBox(SoGetBoundingBoxAction* action)
     auto state = action->getState();
     auto coords = SoCoordinateElement::getInstance(state);
     const SbVec3f* coords3d = coords->getArrayPtr3();
-    int numverts = coords->getNum();
+    const int numverts = pointEndIndex(*this, *coords);
     int startIndex = this->startIndex.getValue();
 
     SbBox3f bbox;
@@ -357,11 +369,12 @@ void SoBrepPointSet::renderHighlight(SoGLRenderAction* action, SelContextPtr ctx
         return;
     }
 
+    const int end = pointEndIndex(*this, *coords);
     int id = ctx->highlightIndex;
     if (id == std::numeric_limits<int>::max()) {
         std::vector<int32_t> pointIndices;
-        pointIndices.reserve(coords->getNum() - startIndex.getValue());
-        for (int idx = startIndex.getValue(); idx < coords->getNum(); ++idx) {
+        pointIndices.reserve(end - startIndex.getValue());
+        for (int idx = startIndex.getValue(); idx < end; ++idx) {
             pointIndices.push_back(static_cast<int32_t>(idx));
         }
         renderOverlayPoints(
@@ -374,7 +387,7 @@ void SoBrepPointSet::renderHighlight(SoGLRenderAction* action, SelContextPtr ctx
         );
         return;
     }
-    if (id < this->startIndex.getValue() || id >= coords->getNum()) {
+    if (id < this->startIndex.getValue() || id >= end) {
         SoDebugError::postWarning("SoBrepPointSet::renderHighlight", "highlightIndex out of range");
         return;
     }
@@ -402,10 +415,11 @@ void SoBrepPointSet::renderSelection(SoGLRenderAction* action, SelContextPtr ctx
     }
 
     int startIndex = this->startIndex.getValue();
+    const int end = pointEndIndex(*this, *coords);
     if (ctx->isSelectAll()) {
         std::vector<int32_t> pointIndices;
-        pointIndices.reserve(coords->getNum() - startIndex);
-        for (int idx = startIndex; idx < coords->getNum(); ++idx) {
+        pointIndices.reserve(end - startIndex);
+        for (int idx = startIndex; idx < end; ++idx) {
             pointIndices.push_back(static_cast<int32_t>(idx));
         }
         renderOverlayPoints(
@@ -423,7 +437,7 @@ void SoBrepPointSet::renderSelection(SoGLRenderAction* action, SelContextPtr ctx
         bool warn = false;
 
         for (auto idx : ctx->selectionIndex) {
-            if (idx >= startIndex && idx < coords->getNum()) {
+            if (idx >= startIndex && idx < end) {
                 pointIndices.push_back(static_cast<int32_t>(idx));
             }
             else {

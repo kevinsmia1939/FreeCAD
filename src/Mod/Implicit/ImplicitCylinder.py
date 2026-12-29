@@ -2,9 +2,10 @@
 """Opt-in transient cylinder preview with explicit distance/contact results."""
 from PySide import QtCore
 import FreeCAD as App
+from ImplicitSelection import NativePickMap
 
 
-class CylinderView:
+class CylinderView(NativePickMap):
     def __init__(self, view):
         view.Proxy = self
 
@@ -103,7 +104,7 @@ class CylinderView:
             if (result["input_record"], result["resolution"]) != key[:2]:
                 raise RuntimeError("Cylinder preview does not match request")
             mesh = result["preview"]
-            pending, picked, elements = coin.SoSeparator(), {}, {}
+            pending, elements = coin.SoSeparator(), {}
             coordinates = coin.SoCoordinate3()
             coordinates.point.setValues(0, len(mesh["points"]), mesh["points"])
             pending.addChild(coordinates)
@@ -125,9 +126,7 @@ class CylinderView:
                 node.coordIndex.setValues(0, len(indices), indices)
                 node.normalIndex.setValues(0, len(normal_indices), normal_indices)
                 surface.addChild(node)
-                name = "Face" + str(face)
-                elements[name] = node
-                picked[node.getNodeId()] = name
+                elements["Face" + str(face)] = node
             pending.addChild(surface)
             edges = coin.SoSeparator()
             color, style = coin.SoBaseColor(), coin.SoDrawStyle()
@@ -139,9 +138,7 @@ class CylinderView:
                 node = coin.SoIndexedLineSet()
                 node.coordIndex.setValues(0, len(samples)+1, [*samples, -1])
                 edges.addChild(node)
-                name = "Edge" + str(index)
-                elements[name] = node
-                picked[node.getNodeId()] = name
+                elements["Edge" + str(index)] = node
             pending.addChild(edges)
             vertices = coin.SoSeparator()
             point_color, point_style = coin.SoBaseColor(), coin.SoDrawStyle()
@@ -155,12 +152,11 @@ class CylinderView:
                 group.addChild(coords)
                 group.addChild(node)
                 vertices.addChild(group)
-                name = "Vertex" + str(index+1)
-                elements[name] = node
-                picked[node.getNodeId()] = name
+                elements["Vertex" + str(index+1)] = node
             pending.addChild(vertices)
             self._content.addChild(pending)
-            self._mesh, self._key, self._picked, self._elements = mesh, key, picked, elements
+            self._mesh, self._key = mesh, key
+            self._elements, self._picked = elements, self._index_nodes(elements)
             self._surface_material = material
             view.SurfaceDistanceVerified = mesh["surface_distance_verified"]
             view.SurfaceDistanceBound = mesh["surface_distance_bound"]
@@ -200,32 +196,6 @@ class CylinderView:
     def onChanged(self, _view, prop):
         if prop in ("Visibility", "PreviewResolution", "SurfaceColor"):
             self.refresh()
-
-    def getElementPicked(self, picked):
-        return self._picked.get(picked.getPath().getTail().getNodeId()) if self._mesh else None
-
-    def getDetailPath(self, name, path, append):
-        from pivy import coin
-        node = self._elements.get(name)
-        if node is None:
-            return False
-        search = coin.SoSearchAction()
-        search.setNode(node)
-        search.apply(self._view.RootNode)
-        found = search.getPath()
-        if found is None:
-            return False
-        start = 0
-        if path.getLength():
-            start = found.findNode(path.getTail())
-            if start < 0:
-                return False
-            start += 1
-        elif not append:
-            return False
-        for index in range(start, found.getLength()):
-            path.append(found.getNode(index))
-        return True
 
     def getDisplayModes(self, _view):
         return ["Cylinder preview"]

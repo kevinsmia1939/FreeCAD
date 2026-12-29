@@ -6,11 +6,16 @@
 #include <App/FeaturePython.h>
 #include <Mod/Implicit/ImplicitGlobal.h>
 #include <BRepClass3d_ImplicitBox.hxx>
+#include <functional>
 #include <memory>
 #include <iosfwd>
 
 namespace Implicit
 {
+namespace detail
+{
+void requireRigid(const Base::Matrix4D&);
+}
 using NativeBoundary = BRepClass3d_ImplicitBox::Boundary;
 using NativeBoundaryPtr = std::shared_ptr<const NativeBoundary>;
 using NativeSolid = BRepClass3d_ImplicitBox::NativeSolids;
@@ -20,7 +25,29 @@ struct NativeRegionQuery
     BRepClass3d_ImplicitBox::PointClassification classification;
     double placementErrorBound = 0;
     bool placementResolved = true;
+    // Zero-based material and requested solid, when supplied by a mixed trim.
+    int region = -1;
+    int selectedSolid = -1;
 };
+
+namespace detail
+{
+NativeRegionQuery classifyPlaced(
+    const Base::Matrix4D& placement,
+    const TopoDS_Face& domainFace,
+    const Base::Vector3d& point,
+    double tolerance,
+    const std::function<NativeRegionQuery(const Base::Vector3d&, double)>& classifyLocal
+);
+std::vector<Base::Vector3d> snapTopology(
+    const TopoDS_Shape& element,
+    const TopoDS_Face& domainFace,
+    const Base::Matrix4D& placement,
+    const char* mode,
+    const Base::Vector3d& cursor,
+    double coordinateTolerance
+);
+}  // namespace detail
 
 // Immutable kernel geometry, not a mesh or a Python recipe. Geometry-property
 // persistence owns I/O; generic surface meshing/transforms remain guarded.
@@ -193,6 +220,7 @@ public:
 
 protected:
     void onSettingDocument() override;
+    virtual void clearFailedGeometry();
 
 private:
     fastsignals::scoped_connection recomputedConnection;

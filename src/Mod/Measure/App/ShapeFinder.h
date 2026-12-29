@@ -51,6 +51,10 @@ public:
     );
 
     App::DocumentObject& getTarget() const;
+    App::DocumentObject* getTargetPtr() const
+    {
+        return m_target.getObject();
+    }
     std::string getShortSub() const;
     App::DocumentObject& getTargetParent() const;
 

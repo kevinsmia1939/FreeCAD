@@ -57,22 +57,8 @@ template class MeasureExport MeasureBaseExtendable<Part::MeasurePositionInfo>;
 template class MeasureExport MeasureBaseExtendable<Part::MeasureRadiusInfo>;
 
 
-class Module: public Py::ExtensionModule<Module>
-{
-public:
-    Module()
-        : Py::ExtensionModule<Module>("Measure")
-    {
-        initialize("This module is the Measure module.");  // register with Python
-    }
-
-private:
-};
-
-PyObject* initModule()
-{
-    return Base::Interpreter().addModule(new Module);
-}
+// Defined alongside the module methods in AppMeasurePy.cpp.
+PyObject* initModule();
 
 }  // namespace Measure
 

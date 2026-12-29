@@ -14,6 +14,11 @@
 #include "PropertyBuildFeedback.h"
 #ifdef IMPLICIT_WITH_NATIVE_GEOMETRY
 # include "NativeGeometry.h"
+# include "TrimGeometry.h"
+# ifdef IMPLICIT_WITH_PART_BRIDGE
+#  include "NativeReference.h"
+# endif
+# include "TrimCapsule.h"
 # include "CylinderGeometry.h"
 # include "CylinderPreview.h"
 # include "NativeSolidJob.h"
@@ -107,9 +112,25 @@ public:
             "on stored topology; Near faces use restricted local projection, not global nearest search"
         );
         add_varargs_method(
+            "intersectNative",
+            &Module::intersectNative,
+            "intersectNative(selectedTrimFace, first, last, coordinateTolerance=.1) -> "
+            "ordered transverse snap candidates on a finite line segment"
+        );
+        add_varargs_method(
             "nativeGeometry",
             &Module::nativeGeometry,
             "nativeGeometry(feature) -> owned native ComplexGeoData snapshot; local coordinates"
+        );
+        add_varargs_method(
+            "nativeTrimStatus",
+            &Module::nativeTrimStatus,
+            "nativeTrimStatus(feature) -> topology source, representation and verified state"
+        );
+        add_varargs_method(
+            "_pendingTrim",
+            &Module::pendingTrim,
+            "_pendingTrim(feature) -> checked topology for private requalification"
         );
         add_varargs_method("cylinderPreview", &Module::cylinderPreview,
             "cylinderPreview(feature, resolution=16) -> transient preview with distance/contact results");
@@ -120,7 +141,7 @@ public:
         add_varargs_method(
             "classifyNative",
             &Module::classifyNative,
-            "classifyNative(wholeNativeGeometry, point, distanceTolerance=.1) -> conservative "
+            "classifyNative(nativeGeometryOrTrimSolid, point, distanceTolerance=.1) -> conservative "
             "region query in geometry coordinates"
         );
 #endif
@@ -231,14 +252,17 @@ private:
                              &mode, &cursor.x, &cursor.y, &cursor.z, &tolerance)) {
             throw Py::Exception();
         }
-        const auto* geometry = dynamic_cast<const NativeElementGeometry*>(
-            static_cast<Data::ComplexGeoDataPy*>(object)->getComplexGeoDataPtr());
-        if (!geometry) {
+        const auto* data = static_cast<Data::ComplexGeoDataPy*>(object)->getComplexGeoDataPtr();
+        const auto* geometry = dynamic_cast<const NativeElementGeometry*>(data);
+        const auto* trim = dynamic_cast<const TrimGeometry*>(data);
+        if (!geometry && !trim) {
             throw Py::TypeError("Native snapping requires an owned selected native subelement");
         }
         try {
             Py::List result;
-            for (const auto& point : geometry->snapPoints(mode, cursor, tolerance)) {
+            const auto points = trim ? trim->snapPoints(mode, cursor, tolerance)
+                                     : geometry->snapPoints(mode, cursor, tolerance);
+            for (const auto& point : points) {
                 result.append(vectorToPython(point));
             }
             return result;
@@ -247,6 +271,47 @@ private:
             throw Py::ValueError(error.what());
         }
     }
+    Py::Object intersectNative(const Py::Tuple& args)
+    {
+        PyObject* object = nullptr;
+        Base::Vector3d first;
+        Base::Vector3d last;
+        double tolerance = .1;
+        if (!PyArg_ParseTuple(
+                args.ptr(),
+                "O!(ddd)(ddd)|d",
+                &Data::ComplexGeoDataPy::Type,
+                &object,
+                &first.x,
+                &first.y,
+                &first.z,
+                &last.x,
+                &last.y,
+                &last.z,
+                &tolerance
+            )) {
+            throw Py::Exception();
+        }
+        const auto* data = static_cast<Data::ComplexGeoDataPy*>(object)->getComplexGeoDataPtr();
+        const auto* trim = dynamic_cast<const TrimGeometry*>(data);
+        if (!trim) {
+            throw Py::TypeError("A selected native trim face is required");
+        }
+        try {
+            Py::List result;
+            for (const auto& point : trim->intersections(first, last, tolerance)) {
+                result.append(vectorToPython(point));
+            }
+            return result;
+        }
+        catch (const Base::Exception& error) {
+            throw Py::ValueError(error.what());
+        }
+        catch (const Standard_Failure& error) {
+            throw Py::RuntimeError(error.what());
+        }
+    }
+
     Py::Object classifyNative(const Py::Tuple& args)
     {
         PyObject* object = nullptr;
@@ -264,15 +329,16 @@ private:
             )) {
             throw Py::Exception();
         }
-        const auto* geometry = dynamic_cast<const NativeGeometry*>(
-            static_cast<Data::ComplexGeoDataPy*>(object)->getComplexGeoDataPtr()
-        );
-        if (!geometry) {
+        const auto* snapshot = static_cast<Data::ComplexGeoDataPy*>(object)->getComplexGeoDataPtr();
+        const auto* geometry = dynamic_cast<const NativeGeometry*>(snapshot);
+        const auto* trim = dynamic_cast<const TrimGeometry*>(snapshot);
+        if (!geometry && !trim) {
             throw Py::TypeError("Expected whole native mixed geometry");
         }
         NativeRegionQuery result;
         try {
-            result = geometry->classifyRegion(point, tolerance);
+            result = trim ? trim->classifyRegion(point, tolerance)
+                          : geometry->classifyRegion(point, tolerance);
         }
         catch (const Base::NotImplementedError& error) {
             PyErr_SetString(PyExc_NotImplementedError, error.what());
@@ -294,9 +360,19 @@ private:
         data["placement_error_bound"] = Py::Float(result.placementErrorBound);
         data["placement_resolved"] = Py::Boolean(result.placementResolved);
         data["has_boundary_witness"] = Py::Boolean(query.HasBoundaryWitness);
-        data["solid_validated"] = Py::Boolean(geometry->solids && geometry->solids->Validated);
-        if (geometry->solidKind) {
-            data["region_scope"] = Py::String("authoritative source union, not individual SolidN");
+        if (trim) {
+            const auto& body = trim->owner->body;
+            const bool validated = body.IsValidated();
+            data["material_validated"] = Py::Boolean(validated);
+            data["solid_validated"] = Py::Boolean(validated && !body.Solids.empty());
+            data["selected_solid"] = Py::Long(result.selectedSolid + 1);
+            data["region"] = Py::Long(result.region + 1);
+        }
+        else {
+            data["solid_validated"] = Py::Boolean(geometry->solids && geometry->solids->Validated);
+            if (geometry->solidKind) {
+                data["region_scope"] = Py::String("authoritative source union, not individual SolidN");
+            }
         }
         if (query.HasBoundaryWitness) {
             data["witness_first"] = vectorToPython(
@@ -423,13 +499,87 @@ private:
         Py::Dict report;
         report["input_record"]=Py::String(data->request.cylinder->record);
         report["resolution"]=Py::Long(static_cast<unsigned long>(data->request.cylinder->resolution));
-        report["preview"]=cylinderPreviewReport(*data->cylinderPreview,data->cylinder->Source.Boundary.Bound);
-        PyObject* owner=PyCapsule_New(data->cylinder.get(),cylinderSolidName,deleteCylinderSolid);
-        if (!owner) throw Py::Exception();
+        report["preview"]
+            = cylinderPreviewReport(*data->cylinderPreview, data->cylinder->Source.Boundary.Bound);
+        PyObject* owner = PyCapsule_New(data->cylinder.get(), cylinderSolidName, deleteCylinderSolid);
+        if (!owner) {
+            throw Py::Exception();
+        }
         data->cylinder.release();
-        report["geometry_handle"]=Py::Object(owner,true);
+        report["geometry_handle"] = Py::Object(owner, true);
         return report;
     }
+    static const PropertyNativeTrimGeometry& trimProperty(const Py::Tuple& args)
+    {
+        PyObject* object = nullptr;
+        if (!PyArg_ParseTuple(args.ptr(), "O!", &App::DocumentObjectPy::Type, &object)) {
+            throw Py::Exception();
+        }
+        auto* owner = static_cast<App::DocumentObjectPy*>(object)->getDocumentObjectPtr();
+        auto* trim = dynamic_cast<const NativeTrimFeature*>(owner);
+        if (!trim) {
+            throw Py::TypeError("Expected a native trim feature");
+        }
+        return trim->Geometry;
+    }
+
+    Py::Object pendingTrim(const Py::Tuple& args)
+    {
+        auto* record = Bindings::pendingTrim(trimProperty(args).pending());
+        if (!record) {
+            throw Py::Exception();
+        }
+        return Py::Object(record, true);
+    }
+
+    Py::Object nativeTrimStatus(const Py::Tuple& args)
+    {
+        const auto& property = trimProperty(args);
+        const auto& saved = property.pending();
+        const auto& owner = property.value();
+        const char* state = "empty";
+        NativeTrimRecord counts;
+        if (owner) {
+            const auto& g = owner->geometry();
+            counts.material = owner->body.IsValidated();
+            counts.faces = g.Faces.size();
+            counts.edges = g.Edges.size();
+            counts.vertices = g.Vertices.size();
+            counts.solids = owner->body.Solids.size();
+            counts.shells = owner->body.Shells.size();
+            switch (owner->origin) {
+                case NativeTrim::Origin::Built:
+                    state = "built";
+                    break;
+                case NativeTrim::Origin::Restored:
+                    state = "restored";
+                    break;
+                case NativeTrim::Origin::Rebuilt:
+                    state = "rebuilt";
+                    break;
+            }
+        }
+        else if (saved) {
+            state = saved->bytes.empty() ? "damaged" : "pending";
+        }
+        const auto& info = saved ? *saved : counts;
+        Py::Dict status;
+        status["schema"] = Py::Long(2);
+        status["state"] = Py::String(state);
+        status["verified"] = Py::Boolean(bool(owner));
+        status["representation"] = Py::String(
+            (!owner && (!saved || saved->bytes.empty())) ? "none"
+                : info.material                          ? "material"
+                                                         : "boundary"
+        );
+        status["faces"] = Py::Long(static_cast<unsigned long>(info.faces));
+        status["edges"] = Py::Long(static_cast<unsigned long>(info.edges));
+        status["vertices"] = Py::Long(static_cast<unsigned long>(info.vertices));
+        status["shells"] = Py::Long(static_cast<unsigned long>(info.shells));
+        status["solids"] = Py::Long(static_cast<unsigned long>(info.solids));
+        return status;
+    }
+
     Py::Object nativeGeometry(const Py::Tuple& args)
     {
         PyObject* object = nullptr;
@@ -437,6 +587,12 @@ private:
             throw Py::Exception();
         }
         auto* owner = static_cast<App::DocumentObjectPy*>(object)->getDocumentObjectPtr();
+        if (auto* trim = dynamic_cast<PropertyNativeTrimGeometry*>(owner->getPropertyByName("Geometry"))) {
+            auto snapshot = std::make_unique<TrimGeometry>(trim->geometry(), nullptr, Base::Matrix4D());
+            auto* wrapper = new Data::ComplexGeoDataPy(snapshot.get());
+            snapshot.release();
+            return Py::Object(wrapper, true);
+        }
         if (auto* cylinder = dynamic_cast<PropertyNativeCylinderGeometry*>(owner->getPropertyByName("Geometry"))) {
             const auto* source = static_cast<const CylinderGeometry*>(cylinder->getComplexData());
             auto snapshot = std::make_unique<CylinderGeometry>();
@@ -942,6 +1098,17 @@ PyObject* initModule()
 
 PyMOD_INIT_FUNC(Implicit)
 {
+#if defined(IMPLICIT_WITH_NATIVE_GEOMETRY) && defined(IMPLICIT_WITH_PART_BRIDGE)
+    // The conventional reference derives from Part::Feature. Its parent
+    // must be registered even when Init.py imports Implicit before Part.
+    try {
+        Base::Interpreter().loadModule("Part");
+    }
+    catch (const Base::Exception& e) {
+        PyErr_SetString(PyExc_ImportError, e.what());
+        PyMOD_Return(nullptr);
+    }
+#endif
     PyObject* module = Implicit::initModule();
     Implicit::Feature::init();
     Implicit::PropertyBuildFeedback::init();
@@ -955,6 +1122,13 @@ PyMOD_INIT_FUNC(Implicit)
     Implicit::PropertyNativeGeometry::init();
     Implicit::PropertyNativeSolidGeometry::init();
     Implicit::NativeFeatureBase::init();
+    Implicit::TrimGeometry::init();
+    Implicit::PropertyNativeTrimGeometry::init();
+    Implicit::NativeTrimFeature::init();
+    Implicit::NativeTrimFeaturePython::init();
+# ifdef IMPLICIT_WITH_PART_BRIDGE
+    Implicit::NativeReference::init();
+# endif
     Implicit::NativeFeature::init();
     Implicit::NativeFeaturePython::init();
     Implicit::NativeSolidFeature::init();

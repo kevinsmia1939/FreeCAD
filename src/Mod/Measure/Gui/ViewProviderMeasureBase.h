@@ -184,7 +184,10 @@ protected:
     SoSeparator* pLineSeparatorSecondary;
 
 private:
+    void syncResultVisibility();
     fastsignals::connection _mVisibilityChangedConnection;
+    fastsignals::scoped_connection _mRecomputedConnection;
+    bool _mHiddenForError = false;
 };
 
 

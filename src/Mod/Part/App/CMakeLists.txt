@@ -241,6 +241,8 @@ SET(Features_SRCS
     OCCTMessagePrinter.h
     PartFeatures.cpp
     PartFeatures.h
+    GeometryRepresentation.cpp
+    GeometryRepresentation.h
     PartFeature.cpp
     PartFeature.h
     PartFeatureReference.cpp

@@ -79,6 +79,7 @@
 #include <Mod/Material/App/MaterialManager.h>
 
 #include "Geometry.h"
+#include "GeometryRepresentation.h"
 #include "PartFeature.h"
 #include "PartFeaturePy.h"
 #include "PartPyCXX.h"
@@ -1017,6 +1018,13 @@ static TopoShape _getTopoShape(
         }
         if (powner) {
             *powner = options.testFlag(ShapeOption::ResolveLink) ? linked : owner;
+        }
+
+        // Never manufacture or reuse a partial compound by dropping a
+        // non-Part member. Resolve the requested subpath before this check.
+        if (Part::containsImplicitGeometry(owner)) {
+            Py_XDECREF(pyobj);
+            return {};
         }
 
         if (!shape.isNull()) {

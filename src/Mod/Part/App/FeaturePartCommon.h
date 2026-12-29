@@ -25,6 +25,7 @@
 #pragma once
 
 #include <Mod/Part/PartGlobal.h>
+#include "GeometryRepresentation.h"
 
 #include "FeaturePartBoolean.h"
 
@@ -54,7 +55,7 @@ enum CommonBehavior
     CommonOfFirstAndRest,
 };
 
-class PartExport MultiCommon: public Part::Feature
+class PartExport MultiCommon: public Part::Feature, public ShapeConsumer
 {
     PROPERTY_HEADER_WITH_OVERRIDE(Part::MultiCommon);
 

@@ -334,13 +334,19 @@ void TaskMeasure::tryUpdate()
     // Reset selection if the selected object is not valid
     for (auto sel : Gui::Selection().getSelection()) {
         App::DocumentObject* ob = sel.pObject;
-        App::DocumentObject* sub = ob->getSubObject(sel.SubName);
+        App::DocumentObject* sub = ob ? ob->getSubObject(sel.SubName) : nullptr;
 
         // Resolve App::Link
         if (auto link = freecad_cast<App::Link*>(sub)) {
             sub = link->getLinkedObject(true);
         }
 
+        // A live feature can remove the selected element during recompute.
+        if (!sub) {
+            enableAnnotateButton(false);
+            clearSelection();
+            return;
+        }
         std::string mod = Base::Type::getModuleName(sub->getTypeId().getName());
         if (!App::MeasureManager::hasMeasureHandler(mod.c_str())) {
             Base::Console().message("No measure handler available for geometry of module: {}\n", mod);

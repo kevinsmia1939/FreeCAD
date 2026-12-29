@@ -18,22 +18,43 @@ def current_task():
     return _task() if _task is not None else None
 
 
-def operands(operation):
-    selection = Gui.Selection.getSelectionEx("", 0)
-    if len(selection) != 2 or any(any(item.SubElementNames) for item in selection):
+def operands(operation, boundary_only=False):
+    from ImplicitOperands import parents
+    objects = []
+    for item in Gui.Selection.getSelectionEx("", 0):
+        for path in item.SubElementNames or ("",):
+            if not path:
+                objects.append(item.Object)
+                continue
+            if not path.endswith("."):
+                raise ValueError("Native Part Boolean requires two whole objects")
+            # A selected Part child can be a whole operand in its own right.
+            # Do not silently drop a linked assembly instance from the path.
+            child = item.Object.getSubObject(path, retType=1)
+            if not child or item.Object not in parents(child):
+                raise ValueError("Select the individual object link, not an assembly instance path")
+            objects.append(child)
+    if len(objects) != 2:
         raise ValueError("Native Part Boolean requires two whole objects")
-    objects = [item.Object for item in selection]
-    fields = [obj for obj in objects if obj.getLinkedObject(True).TypeId == "Implicit::Feature"]
-    boxes = [obj for obj in objects if obj.getLinkedObject(True).isDerivedFrom("Part::Feature")]
+    from ImplicitTrim import is_field_source
+    fields = [obj for obj in objects if is_field_source(obj)]
+    boxes = [obj for obj in objects if (target := obj.getLinkedObject(True))
+             and target.isDerivedFrom("Part::Feature")]
+    from ImplicitMaterial import is_material
+    materials = [o for o in objects if is_material(o)]
+    if not boundary_only and materials and len(materials) + len(boxes) == 2:
+        if operation == "Fuse" and len(materials) != 2:
+            raise ValueError("Material Fuse requires two solids with the same placed equation")
+        return objects[0], objects[1], "Material"
     if len(fields) != 1 or len(boxes) != 1:
-        raise ValueError("Native Part Boolean currently supports a primitive field and conventional box; "
-                         "native solid/boundary operands are not yet supported")
+        raise ValueError("Select a primitive field or editable gyroid and one conventional solid, "
+                         "or use Part with a qualified native solid. Unsupported native solid/boundary pair.")
     if operation == "Common":
         return fields[0], boxes[0], "Common"
     if operation == "Cut" and objects[0] is boxes[0]:
         return fields[0], boxes[0], "BoxMinusField"
     if operation == "Cut":
-        raise ValueError("Native Cut currently supports box minus field; field minus box is not supported")
+        raise ValueError("Select the solid first for box minus field or another solid minus field Cut")
     raise ValueError("Native " + operation + " is not yet supported; no generic Part Boolean was attempted")
 
 
@@ -231,7 +252,7 @@ class BooleanTask:
         return True
 
 
-def dispatch(operation):
+def dispatch(operation, boundary_only=False):
     global _task, _error
     _error = ""
     try:
@@ -239,9 +260,17 @@ def dispatch(operation):
             raise RuntimeError("Finish the active task before a native Part Boolean")
         if App.getActiveTransaction():
             raise RuntimeError("Finish the active transaction before a native Part Boolean")
-        field, box, mode = operands(operation)
-        capture(field, box, mode, .1, 512, "Regularized")
-        task = BooleanTask(field, box, mode)
+        field, box, mode = operands(operation, boundary_only)
+        from ImplicitTrimGui import TrimTask, use_box_workflow
+        if mode == "Material":
+            task = TrimTask(field, box, operation, composition=True)
+        # The older corner-specific path has no output container policy.
+        elif (not boundary_only and field.getParentGeoFeatureGroup() is None
+              and box.getParentGeoFeatureGroup() is None and use_box_workflow(field, box)):
+            capture(field, box, mode, .1, 512, "Regularized")
+            task = BooleanTask(field, box, mode)
+        else:
+            task = TrimTask(field, box, operation)
         _task = weakref.ref(task)
         Gui.Control.showDialog(task, Gui.getDocument(field.Document.Name))
         Gui.Control.showTaskView()

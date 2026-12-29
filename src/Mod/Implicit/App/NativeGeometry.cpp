@@ -15,9 +15,11 @@
 #include <BRep_TImplicitFace.hxx>
 #include <BRep_Tool.hxx>
 #include <BRep_ImplicitTool.hxx>
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <Geom_BSplineCurve.hxx>
+#include <gp_Circ.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -32,6 +34,21 @@
 #include <sstream>
 #include <limits>
 #include <algorithm>
+
+void Implicit::detail::requireRigid(const Base::Matrix4D& matrix)
+{
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            if (!std::isfinite(matrix[row][column])) {
+                throw Base::ValueError("Nonfinite native geometry placement");
+            }
+        }
+    }
+    if (matrix[3][0] != 0 || matrix[3][1] != 0 || matrix[3][2] != 0 || matrix[3][3] != 1
+        || matrix.hasScale(1e-12) != Base::ScaleType::NoScaling) {
+        throw Base::NotImplementedError("Native geometry requires a rigid placement");
+    }
+}
 
 namespace
 {
@@ -71,20 +88,6 @@ void placePoint(const Base::Matrix4D& matrix, Base::Vector3d& point)
     matrix.multVec(point, point);
     if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) {
         throw Base::ValueError("Native subelement placement produced a nonfinite point");
-    }
-}
-void requireRigid(const Base::Matrix4D& matrix)
-{
-    for (int row = 0; row < 4; ++row) {
-        for (int column = 0; column < 4; ++column) {
-            if (!std::isfinite(matrix[row][column])) {
-                throw Base::ValueError("Nonfinite native geometry placement");
-            }
-        }
-    }
-    if (matrix[3][0] != 0 || matrix[3][1] != 0 || matrix[3][2] != 0 || matrix[3][3] != 1
-        || matrix.hasScale(1e-12) != Base::ScaleType::NoScaling) {
-        throw Base::NotImplementedError("Native geometry requires a rigid placement");
     }
 }
 Base::BoundBox3d placedBounds(const Base::BoundBox3d& domain, const Base::Matrix4D& matrix)
@@ -217,9 +220,11 @@ void writeSolid(const Implicit::NativeSolid& value, std::ostream& output)
 }
 Base::BoundBox3d fieldBounds(const TopoDS_Face& face)
 {
-    const auto data = occ::down_cast<BRep_TImplicitFace>(face.TShape());
-    const auto a = data->Minimum(), b = data->Maximum();
-    return Base::BoundBox3d(a.X(), a.Y(), a.Z(), b.X(), b.Y(), b.Z());
+    // Include both field and instance placement in the coordinate reserve.
+    // The external GeoFeature path transform is applied separately.
+    double x0, y0, z0, x1, y1, z1;
+    BRep_ImplicitTool::Bounds(face).Get(x0, y0, z0, x1, y1, z1);
+    return Base::BoundBox3d(x0, y0, z0, x1, y1, z1);
 }
 }  // namespace
 
@@ -237,7 +242,7 @@ PROPERTY_SOURCE(Implicit::NativeSolidFeature, Implicit::NativeFeatureBase)
 NativePlacedGeometry::NativePlacedGeometry(const NativeGeometry& source, const Base::Matrix4D& matrix)
     : placement(matrix)
 {
-    requireRigid(matrix);
+    detail::requireRigid(matrix);
     if (source.solidKind) {
         setSolids(source.solids);
     }
@@ -275,8 +280,27 @@ NativeRegionQuery NativeElementGeometry::classifyRegion(const Base::Vector3d&, d
 }
 NativeRegionQuery NativePlacedGeometry::classifyRegion(const Base::Vector3d& point, double tolerance) const
 {
+    if (!boundary) {
+        throw Base::ValueError("Cannot classify empty native geometry");
+    }
+    return detail::classifyPlaced(
+        placement, boundary->Faces.back(), point, tolerance,
+        [this](const Base::Vector3d& local, double allowed) {
+            return NativeGeometry::classifyRegion(local, allowed);
+        }
+    );
+}
+
+NativeRegionQuery detail::classifyPlaced(
+    const Base::Matrix4D& placement,
+    const TopoDS_Face& domainFace,
+    const Base::Vector3d& point,
+    double tolerance,
+    const std::function<NativeRegionQuery(const Base::Vector3d&, double)>& classifyLocal
+)
+{
     using Ops = BRepClass3d_ImplicitBox;
-    if (!boundary || !std::isfinite(tolerance) || tolerance <= 0 || !std::isfinite(point.x)
+    if (!std::isfinite(tolerance) || tolerance <= 0 || !std::isfinite(point.x)
         || !std::isfinite(point.y) || !std::isfinite(point.z)) {
         throw Base::ValueError(
             "Classification requires native geometry, finite coordinates and positive tolerance"
@@ -288,7 +312,7 @@ NativeRegionQuery NativePlacedGeometry::classifyRegion(const Base::Vector3d& poi
     placePoint(inverse, local);
     auto returned = local;
     placePoint(placement, returned);
-    const auto domain = fieldBounds(boundary->Faces.back());
+    const auto domain = fieldBounds(domainFace);
     const double extent[3] = {
         std::max(std::abs(domain.MinX), std::abs(domain.MaxX)),
         std::max(std::abs(domain.MinY), std::abs(domain.MaxY)),
@@ -338,7 +362,7 @@ NativeRegionQuery NativePlacedGeometry::classifyRegion(const Base::Vector3d& poi
     const double minimumStretch = std::sqrt(1 - deviation) - 64 * epsilon;
     const double maximumStretch = std::sqrt(1 + deviation) + 64 * epsilon;
     const double allowed = (tolerance - 1024 * result.placementErrorBound) / maximumStretch;
-    auto localResult = NativeGeometry::classifyRegion(local, allowed);
+    auto localResult = classifyLocal(local, allowed);
     auto& query = localResult.classification;
     query.DistanceLowerBound
         = std::max(0., minimumStretch * query.DistanceLowerBound - result.placementErrorBound);
@@ -417,7 +441,7 @@ NativeElementGeometry::NativeElementGeometry(
 {
     // Only rigid, orientation-preserving placements are qualified here. Do
     // not carry an unchanged millimetre tolerance through a scale/shear.
-    requireRigid(matrix);
+    detail::requireRigid(matrix);
     boundary = source.boundary;
     solids = source.solids;
     solidKind = source.solidKind;
@@ -434,6 +458,22 @@ std::vector<Base::Vector3d> NativeElementGeometry::snapPoints(
     const char* mode, const Base::Vector3d& cursor, double coordinateTolerance
 ) const
 {
+    const auto& shape = checkedSegment(element.get(), boundary).shape;
+    return detail::snapTopology(
+        shape, boundary->Faces.back(), placement, mode, cursor, coordinateTolerance
+    );
+}
+
+std::vector<Base::Vector3d> detail::snapTopology(
+    const TopoDS_Shape& shape,
+    const TopoDS_Face& domainFace,
+    const Base::Matrix4D& placement,
+    const char* mode,
+    const Base::Vector3d& cursor,
+    double coordinateTolerance
+)
+{
+    using Line = Data::ComplexGeoData::Line;
     const bool endpoint = std::strcmp(mode, "Endpoint") == 0;
     const bool midpoint = std::strcmp(mode, "Midpoint") == 0;
     const bool near = std::strcmp(mode, "Near") == 0;
@@ -444,7 +484,6 @@ std::vector<Base::Vector3d> NativeElementGeometry::snapPoints(
         || !std::isfinite(cursor.x) || !std::isfinite(cursor.y) || !std::isfinite(cursor.z)) {
         throw Base::ValueError("Native snapping requires finite coordinates and positive coordinate tolerance");
     }
-    const auto& shape = checkedSegment(element.get(), boundary).shape;
     const bool faceNear = near && shape.ShapeType() == TopAbs_FACE;
     if (shape.ShapeType() != TopAbs_VERTEX && shape.ShapeType() != TopAbs_EDGE && !faceNear) {
         return {}; // No mesh triangle, untrimmed surface or whole-region fallback.
@@ -453,7 +492,7 @@ std::vector<Base::Vector3d> NativeElementGeometry::snapPoints(
     // certificate. Refuse coordinate scales which cannot resolve the requested
     // model-length precision. Work locally to avoid subtracting large offsets
     // when measuring an edge's length or projecting to its finite segments.
-    const auto domain = fieldBounds(boundary->Faces.back());
+    const auto domain = fieldBounds(domainFace);
     const double extent[] = {std::max(std::abs(domain.MinX), std::abs(domain.MaxX)),
                              std::max(std::abs(domain.MinY), std::abs(domain.MaxY)),
                              std::max(std::abs(domain.MinZ), std::abs(domain.MaxZ))};
@@ -488,7 +527,50 @@ std::vector<Base::Vector3d> NativeElementGeometry::snapPoints(
         else {
             const BRepAdaptor_Surface surface(face);
             if (surface.GetType() != GeomAbs_Plane) {
-                return {};
+                // Project on the analytic support in its own chart. All trim
+                // sectors use an interior longitude in (0, 2*pi). A nearest
+                // point on a different sector is not a pick of this face.
+                const auto type = surface.GetType();
+                if (type != GeomAbs_Sphere && type != GeomAbs_Cylinder && type != GeomAbs_Cone) {
+                    return {};
+                }
+                const gp_Ax3 frame = type == GeomAbs_Sphere ? surface.Sphere().Position()
+                    : type == GeomAbs_Cone ? surface.Cone().Position() : surface.Cylinder().Position();
+                const gp_Pnt seed(local.x, local.y, local.z);
+                const gp_Vec delta(frame.Location(), seed);
+                const double x = delta.Dot(gp_Vec(frame.XDirection()));
+                const double y = delta.Dot(gp_Vec(frame.YDirection()));
+                const double z = delta.Dot(gp_Vec(frame.Direction()));
+                const double radial = std::hypot(x, y);
+                if (radial <= 512 * std::numeric_limits<double>::epsilon() * magnitude) {
+                    return {};
+                }
+                double u = std::atan2(y, x);
+                if (u < 0) {
+                    u += 2 * std::acos(-1.);
+                }
+                double v = z;
+                if (type == GeomAbs_Sphere) {
+                    v = std::atan2(z, radial);
+                }
+                else if (type == GeomAbs_Cone) {
+                    const auto cone = surface.Cone();
+                    const double angle = cone.SemiAngle();
+                    v = (radial - cone.RefRadius()) * std::sin(angle) + z * std::cos(angle);
+                    if (cone.RefRadius() + v * std::sin(angle) <= 0.) {
+                        return {};
+                    }
+                }
+                const auto foot = surface.Value(u, v);
+                if (seed.Distance(foot) > 4 * coordinateTolerance) {
+                    return {};
+                }
+                const BRepClass_FaceClassifier classifier(face, gp_Pnt2d(u, v), 1.e-10);
+                if (classifier.State() == TopAbs_IN || classifier.State() == TopAbs_ON) {
+                    result.emplace_back(foot.X(), foot.Y(), foot.Z());
+                    placePoint(placement, result.back());
+                }
+                return result;
             }
             const auto plane = surface.Plane();
             const gp_Pnt seed(local.x, local.y, local.z);
@@ -539,6 +621,30 @@ std::vector<Base::Vector3d> NativeElementGeometry::snapPoints(
         }
     }
     else if (shape.ShapeType() == TopAbs_EDGE) {
+        const BRepAdaptor_Curve curve(TopoDS::Edge(shape));
+        if (curve.GetType() == GeomAbs_Circle && curve.IsClosed()) {
+            // A tangent circle is an exact native curve. Its midpoint and
+            // nearest point must not depend on the display deflection.
+            double parameter = .5 * (curve.FirstParameter() + curve.LastParameter());
+            if (near) {
+                auto inverse = placement;
+                inverse.inverse();
+                auto local = cursor;
+                placePoint(inverse, local);
+                const auto circle = curve.Circle();
+                const gp_Vec delta(circle.Location(), gp_Pnt(local.x, local.y, local.z));
+                const double x = delta.Dot(gp_Vec(circle.XAxis().Direction()));
+                const double y = delta.Dot(gp_Vec(circle.YAxis().Direction()));
+                if (std::hypot(x, y) <= 512 * std::numeric_limits<double>::epsilon() * magnitude) {
+                    return {};  // No unique direction on the circle axis.
+                }
+                parameter = std::atan2(y, x);
+            }
+            const auto p = curve.Value(parameter);
+            result.emplace_back(p.X(), p.Y(), p.Z());
+            placePoint(placement, result.back());
+            return result;
+        }
         std::vector<Base::Vector3d> points;
         std::vector<Line> lines;
         boundaryLines(shape, points, lines);
@@ -1310,6 +1416,14 @@ App::DocumentObject* NativeFeatureBase::getSubObject(
     }
     return const_cast<NativeFeatureBase*>(this);
 }
+void NativeFeatureBase::clearFailedGeometry()
+{
+    auto* property = const_cast<PropertyNativeGeometry*>(
+        dynamic_cast<const PropertyNativeGeometry*>(getPropertyOfGeometry()));
+    if (property && !property->isNull()) {
+        property->setPyObject(Py_None);
+    }
+}
 void NativeFeatureBase::onSettingDocument()
 {
     App::GeoFeature::onSettingDocument();
@@ -1321,17 +1435,14 @@ void NativeFeatureBase::onSettingDocument()
                     return;
                 }
                 for (const auto* input : getOutList()) {
-                    if (!input->isError()) {
+                    const auto* target = input->getLinkedObject(true);
+                    if (!input->isError() && (!target || !target->isError())) {
                         continue;
                     }
                     // Source errors can skip Python execution entirely. Clear
                     // the C++ geometry too, so no valid-looking stale body or
                     // proxy/view cache survives that skipped recompute.
-                    auto* property = const_cast<PropertyNativeGeometry*>(
-                        dynamic_cast<const PropertyNativeGeometry*>(getPropertyOfGeometry()));
-                    if (property && !property->isNull()) {
-                        property->setPyObject(Py_None);
-                    }
+                    clearFailedGeometry();
                     setError();
                     if (auto* status
                         = dynamic_cast<App::PropertyString*>(getPropertyByName("BackendStatus"))) {

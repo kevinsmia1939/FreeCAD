@@ -793,24 +793,44 @@ PyObject* MeshPy::addFacets(PyObject* args)
     PyObject* check = Py_True;
     if (PyArg_ParseTuple(args, "O!|O!", &PyTuple_Type, &list, &PyBool_Type, &check)) {
         Py::Tuple tuple(list);
+        if (tuple.size() != 2) {
+            PyErr_SetString(PyExc_TypeError, "expected (points, facets)");
+            return nullptr;
+        }
         Py::List list_v(tuple.getItem(0));
         std::vector<Base::Vector3f> vertices;
         Py::Type vType(Base::getTypeAsObject(&Base::VectorPy::Type));
         for (Py::List::iterator it = list_v.begin(); it != list_v.end(); ++it) {
-            if ((*it).isType(vType)) {
-                Base::Vector3d v = static_cast<Base::VectorPy*>((*it).ptr())->value();
-                vertices.emplace_back((float)v.x, (float)v.y, (float)v.z);
+            if (!(*it).isType(vType)) {
+                // Skipping a coordinate changes every subsequent index.
+                PyErr_SetString(PyExc_TypeError, "indexed mesh points must be Vectors");
+                return nullptr;
             }
+            Base::Vector3d v = static_cast<Base::VectorPy*>((*it).ptr())->value();
+            vertices.emplace_back((float)v.x, (float)v.y, (float)v.z);
         }
 
+        const auto count = getMeshObjectPtr()->countPoints() + vertices.size();
         Py::List list_f(tuple.getItem(1));
         MeshCore::MeshFacetArray faces;
         for (Py::List::iterator it = list_f.begin(); it != list_f.end(); ++it) {
             Py::Tuple f(*it);
+            if (f.size() != 3) {
+                PyErr_SetString(PyExc_ValueError, "expected three indices per facet");
+                return nullptr;
+            }
             MeshCore::MeshFacet face;
-            face._aulPoints[0] = static_cast<long>(Py::Long(f.getItem(0)));
-            face._aulPoints[1] = static_cast<long>(Py::Long(f.getItem(1)));
-            face._aulPoints[2] = static_cast<long>(Py::Long(f.getItem(2)));
+            for (int i = 0; i < 3; ++i) {
+                const auto index = PyLong_AsSize_t(f.getItem(i).ptr());
+                if (PyErr_Occurred()) {
+                    return nullptr;
+                }
+                if (index >= count) {
+                    PyErr_SetString(PyExc_IndexError, "mesh point index out of range");
+                    return nullptr;
+                }
+                face._aulPoints[i] = index;
+            }
             faces.push_back(face);
         }
 

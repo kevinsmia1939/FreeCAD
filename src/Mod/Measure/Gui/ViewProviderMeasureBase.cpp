@@ -284,6 +284,7 @@ void ViewProviderMeasureBase::finishRestoring()
         show();
     }
     ViewProviderDocumentObject::finishRestoring();
+    syncResultVisibility();
 }
 
 
@@ -434,6 +435,35 @@ void ViewProviderMeasureBase::attach(App::DocumentObject* pcObj)
 {
     ViewProviderDocumentObject::attach(pcObj);
     updateIcon();
+    _mRecomputedConnection = pcObj->getDocument()->signalRecomputed.connect(
+        [this](const App::Document&, const std::vector<App::DocumentObject*>&) {
+            if (const auto* obj = getMeasureObject(); obj && !obj->isRestoring()) {
+                syncResultVisibility();
+            }
+        }
+    );
+}
+
+
+void ViewProviderMeasureBase::syncResultVisibility()
+{
+    const auto* obj = getMeasureObject();
+    if (!obj || !obj->isAttachedToDocument()) {
+        return;
+    }
+    if (!obj->isValid()) {
+        // Withdraw stale dimensions without changing the saved visibility.
+        // This is also needed before the first recompute on document load.
+        _mHiddenForError = true;
+        Gui::ViewProvider::hide();
+    }
+    else if (_mHiddenForError) {
+        _mHiddenForError = false;
+        if (Visibility.getValue() && isSubjectVisible()) {
+            redrawAnnotation();
+            Gui::ViewProvider::show();
+        }
+    }
 }
 
 
@@ -597,7 +627,7 @@ bool ViewProviderMeasureBase::isSubjectVisible()
     }
 
     // we need these things to proceed
-    if (!getMeasureObject() || !guiDoc) {
+    if (!getMeasureObject() || !getMeasureObject()->isValid() || !guiDoc) {
         return false;
     }
 

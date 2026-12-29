@@ -27,6 +27,7 @@
 #include <App/PropertyLinks.h>
 
 #include <Mod/Part/PartGlobal.h>
+#include "GeometryRepresentation.h"
 
 #include "PartFeature.h"
 
@@ -34,7 +35,7 @@
 namespace Part
 {
 
-class PartExport Compound: public Part::Feature
+class PartExport Compound: public Part::Feature, public ShapeConsumer
 {
     PROPERTY_HEADER_WITH_OVERRIDE(Part::Compound);
 

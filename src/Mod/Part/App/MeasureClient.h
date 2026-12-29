@@ -26,16 +26,37 @@
 #include <Mod/Part/PartGlobal.h>
 
 #include "MeasureInfo.h"
+#include <optional>
 
 
 namespace Part
 {
 
 
+//! Optional bridge for geometry that cannot be exposed as a Part shape.
+//! Only individual, conventional subshapes may be returned. The result is
+//! a private copy in the provided frame. A null shape declines the query.
+class PartExport MeasureShapeProvider
+{
+public:
+    virtual ~MeasureShapeProvider() = default;
+    //! A missing producer result defers consumers. A missing element in a
+    //! published result is a real measurement error.
+    virtual bool hasMeasureGeometry() const = 0;
+    virtual TopoDS_Shape copyForMeasure(const char* element, const Base::Matrix4D& frame) const = 0;
+};
+
 class PartExport MeasureClient
 {
 public:
     static void initialize();
+
+    //! An empty optional means ordinary Part dispatch should continue.
+    //! A present but null shape must never fall back to a parent shape.
+    static std::optional<TopoDS_Shape> providedShape(
+        const App::DocumentObject* root,
+        const char* subName
+    );
 
     static CallbackRegistrationList reportLengthCB();
     static CallbackRegistrationList reportPositionCB();

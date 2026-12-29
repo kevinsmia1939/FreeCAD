@@ -108,6 +108,9 @@ App::DocumentObjectExecReturn* MultiFuse::execute()
 
     std::vector<App::DocumentObject*>::iterator it;
     for (it = obj.begin(); it != obj.end(); ++it) {
+        if (containsImplicitGeometry(*it)) {
+            return rejectImplicitInput();
+        }
         shapes.push_back(Feature::getTopoShape(*it, ShapeOption::ResolveLink | ShapeOption::Transform));
     }
 

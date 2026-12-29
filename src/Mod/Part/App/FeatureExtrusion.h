@@ -29,6 +29,7 @@
 #include <App/Document.h>
 
 #include <Mod/Part/PartGlobal.h>
+#include "GeometryRepresentation.h"
 
 #include "FaceMakerCheese.h"
 #include "PartFeature.h"
@@ -37,7 +38,7 @@
 namespace Part
 {
 
-class PartExport Extrusion: public Part::Feature
+class PartExport Extrusion: public Part::Feature, public ShapeConsumer
 {
     PROPERTY_HEADER_WITH_OVERRIDE(Part::Extrusion);
 

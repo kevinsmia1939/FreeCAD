@@ -5,6 +5,7 @@
 #include <BRepMesh_ImplicitBoundary.hxx>
 #include "CheckedDisplay.h"
 #include "CylinderPreview.h"
+#include "NativeTrim.h"
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -41,6 +42,7 @@ struct NativeSolidRequest
     std::optional<NativeSurfaceRequest> display;
     std::optional<NativeBoundaryRequest> tracing;
     std::optional<NativeCylinderRequest> cylinder;
+    std::optional<NativeTrimRequest> trim;
 };
 
 struct NativeSolidResult
@@ -54,6 +56,7 @@ struct NativeSolidResult
     std::unique_ptr<BRepClass3d_ImplicitBox::Boundary> preparedBoundary;
     std::unique_ptr<BRepClass3d_ImplicitCylinderIO::Solid> cylinder;
     std::optional<CylinderPreview> cylinderPreview;
+    TrimOwner trim;
 };
 
 class ImplicitNativeWorkExport NativeSolidJob: public BRepClass3d_ImplicitWork::Control
@@ -78,12 +81,14 @@ public:
     bool isSurfaceJob() const { return surfaceJob; }
     bool isBoundaryJob() const { return boundaryJob; }
     bool isCylinderJob() const { return cylinderJob; }
+    bool isTrimJob() const { return trimJob; }
 
 private:
     NativeSolidRequest request;
     const bool surfaceJob;
     const bool boundaryJob;
     const bool cylinderJob;
+    const bool trimJob;
     std::atomic_bool cancelled {false};
     mutable std::atomic_size_t checkpoints {0};
     std::atomic<BRepClass3d_ImplicitWork::Phase> phase {BRepClass3d_ImplicitWork::Phase::Copying};

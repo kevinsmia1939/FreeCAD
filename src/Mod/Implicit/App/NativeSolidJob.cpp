@@ -17,7 +17,8 @@ using namespace Implicit;
 
 NativeSolidJob::NativeSolidJob(NativeSolidRequest input)
     : request(std::move(input)), surfaceJob(request.display.has_value()),
-      boundaryJob(request.tracing.has_value()), cylinderJob(request.cylinder.has_value()) {}
+      boundaryJob(request.tracing.has_value()), cylinderJob(request.cylinder.has_value()),
+      trimJob(request.trim.has_value()) {}
 
 bool NativeSolidJob::IsCancelled() const
 {
@@ -34,7 +35,12 @@ void NativeSolidJob::cancel()
 {
     cancelled.store(true, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(mutex);
-    if (state == State::Queued) { request.boundary.clear(); request.tracing.reset(); request.cylinder.reset(); }
+    if (state == State::Queued) {
+        request.boundary.clear();
+        request.tracing.reset();
+        request.cylinder.reset();
+        request.trim.reset();
+    }
     if (state == State::Queued || state == State::Ready) {
         result.reset();
         state = State::Cancelled;
@@ -72,7 +78,10 @@ void NativeSolidJob::run()
         BRepClass3d_ImplicitWork::Scope scope(*this);
         BRepClass3d_ImplicitWork::EnterPhase(BRepClass3d_ImplicitWork::Phase::Copying);
         auto output = std::make_unique<NativeSolidResult>();
-        if (request.cylinder) {
+        if (request.trim) {
+            output->trim = buildNativeTrim(*request.trim);
+        }
+        else if (request.cylinder) {
             using IO = BRepClass3d_ImplicitCylinderIO;
             IO::StoredSolid stored;
             std::istringstream input(request.cylinder->record);
@@ -181,6 +190,7 @@ void NativeSolidJob::run()
     request.boundary.clear();
     request.tracing.reset();
     request.cylinder.reset();
+    request.trim.reset();
 }
 
 namespace
@@ -202,6 +212,12 @@ public:
     }
     std::shared_ptr<NativeSolidJob> submit(NativeSolidRequest request)
     {
+        if (request.trim) {
+            if (request.cylinder || request.display || request.tracing || !request.boundary.empty()) {
+                throw std::invalid_argument("Ambiguous native trim worker request");
+            }
+            request.trim->validate();
+        }
         if (request.cylinder && (request.cylinder->record.empty() || request.cylinder->record.size()>16*1024*1024
             || request.cylinder->resolution<2 || request.cylinder->resolution>64 || request.display || request.tracing))
             throw std::runtime_error("Invalid cylinder worker request");

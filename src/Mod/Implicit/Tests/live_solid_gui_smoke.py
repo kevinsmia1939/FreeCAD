@@ -170,10 +170,21 @@ def main():
     assert Gui.Control.activeDialog() and len(doc.Objects) == count
     # Creation now stages settings; cancelling must not add a result.
     from PySide import QtWidgets
-    buttons = [box for box in Gui.getMainWindow().findChildren(QtWidgets.QDialogButtonBox)
-               if box.isVisible() and box.button(QtWidgets.QDialogButtonBox.Cancel) is not None]
-    assert len(buttons) == 1
-    buttons[0].button(QtWidgets.QDialogButtonBox.Cancel).click()
+    # The task overlay opens asynchronously after a document switch.
+    deadline = time.monotonic() + 5
+    while True:
+        buttons = [box.button(QtWidgets.QDialogButtonBox.Cancel)
+                   for box in Gui.getMainWindow().findChildren(QtWidgets.QDialogButtonBox)]
+        buttons = [button for button in buttons if button is not None
+                   and button.isVisible() and button.isEnabled()
+                   and button.visibleRegion().contains(button.rect())]
+        if len(buttons) == 1:
+            break
+        assert time.monotonic() < deadline, "Expected a visible Cancel button"
+        loop = QtCore.QEventLoop()
+        QtCore.QTimer.singleShot(25, loop.quit)
+        loop.exec()
+    buttons[0].click()
     assert not Gui.Control.activeDialog() and len(doc.Objects) == count
     # Exercise the actual two-component result, not one aggregate source face.
     App.closeDocument(doc.Name)
