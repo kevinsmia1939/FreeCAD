@@ -47,6 +47,7 @@
 #include "Dialogs/DlgPreferencesImp.h"
 #include "Dialogs/DlgUnitsCalculatorImp.h"
 #include "GuiConsole.h"
+#include "GuiApplication.h"
 #include "MainWindow.h"
 #include "OnlineDocumentation.h"
 #include "Selection.h"
@@ -416,7 +417,7 @@ void StdCmdRestartInSafeMode::activated(int iMsg)
                 args.append(safeModeArgument);
             }
             if (getMainWindow()->close()) {
-                QProcess::startDetached(QApplication::applicationFilePath(), args);
+                QProcess::startDetached(Gui::GUIApplication::executableForRestart(), args);
             }
         });
     }

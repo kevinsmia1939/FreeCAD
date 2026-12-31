@@ -23,6 +23,7 @@
 
 #include <QDesktopServices>
 #include <QDialog>
+#include <QFileInfo>
 #include <QMenu>
 #include <QMessageBox>
 #include <QOpenGLFunctions>
@@ -45,6 +46,7 @@
 
 #include "ui_DlgVersionMigrator.h"
 
+#include "../GuiApplication.h"
 #include "../MainWindow.h"
 #include <App/Application.h>
 #include <App/ApplicationDirectories.h>
@@ -575,11 +577,8 @@ void DlgVersionMigrator::restart(const QString& message)
         if (getMainWindow()->close()) {
             auto args = QApplication::arguments();
             args.removeFirst();
-            QProcess::startDetached(
-                QApplication::applicationFilePath(),
-                args,
-                QApplication::applicationDirPath()
-            );
+            const auto program = Gui::GUIApplication::executableForRestart();
+            QProcess::startDetached(program, args, QFileInfo(program).absolutePath());
         }
     });
     QCoreApplication::exit(0);

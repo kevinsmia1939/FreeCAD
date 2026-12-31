@@ -1363,7 +1363,23 @@ std::string Application::getHomePath()
 
 std::string Application::getExecutablePath()
 {
-    return Base::FileInfo::pathToString(ApplicationDirectories::findExecutablePath());
+    const auto executable = ApplicationDirectories::findExecutablePath();
+#if defined(FC_OS_LINUX)
+    // An AppImage using its own dynamic loader sees that loader in /proc/self/exe.
+    // Child FreeCAD sessions (e.g. FEM's VTK probe) must enter through AppRun.
+    // Keep the real executable path for normal launches and for locating resources.
+    if (const auto appDir = getenvUTF8("APPDIR"); appDir && !appDir->empty()) {
+        const auto root = Base::FileInfo::stringToPath(*appDir);
+        const auto launcher = root / "AppRun";
+        std::error_code ec;
+        if (root.is_absolute() && executable.filename().string().starts_with("ld-linux-")
+            && executable.parent_path() == root / "usr" / "lib64"
+            && fs::is_regular_file(launcher, ec)) {
+            return Base::FileInfo::pathToString(launcher);
+        }
+    }
+#endif
+    return Base::FileInfo::pathToString(executable);
 }
 
 std::string Application::getExecutableName()

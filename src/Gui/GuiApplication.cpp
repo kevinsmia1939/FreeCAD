@@ -73,6 +73,25 @@ GUIApplication::GUIApplication(int& argc, char** argv)
 
 GUIApplication::~GUIApplication() = default;
 
+QString GUIApplication::executableForRestart()
+{
+#if defined(FC_OS_LINUX)
+    if (qEnvironmentVariableIsSet("APPDIR")) {
+        const auto launcher = QString::fromStdString(App::Application::getExecutablePath());
+        if (launcher.endsWith(QStringLiteral("/AppRun"))) {
+            // An AppImage mount disappears along with the current process. Start
+            // the outer image when mounted, or AppRun for an extracted AppDir.
+            const QFileInfo image(qEnvironmentVariable("APPIMAGE"));
+            if (image.isAbsolute() && image.isFile() && image.isExecutable()) {
+                return image.filePath();
+            }
+            return launcher;
+        }
+    }
+#endif
+    return applicationFilePath();
+}
+
 bool GUIApplication::notify(QObject* receiver, QEvent* event)
 {
     if (!receiver) {

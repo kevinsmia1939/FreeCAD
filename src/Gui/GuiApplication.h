@@ -45,6 +45,9 @@ public:
     explicit GUIApplication(int& argc, char** argv);
     ~GUIApplication() override;
 
+    /// A detached restart must survive teardown of the current application bundle.
+    static QString executableForRestart();
+
     /**
      * Make forwarding events exception-safe and get more detailed information
      * where an unhandled exception comes from.

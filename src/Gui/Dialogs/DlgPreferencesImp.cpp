@@ -70,6 +70,7 @@
 #include "ui_DlgPreferences.h"
 #include "BitmapFactory.h"
 #include "FuzzyMatcher.h"
+#include "GuiApplication.h"
 #include "MainWindow.h"
 #include "Tools.h"
 #include "WidgetFactory.h"
@@ -989,7 +990,7 @@ void DlgPreferencesImp::restartIfRequired()
                 QStringList args = QApplication::arguments();
                 args.pop_front();
                 if (getMainWindow()->close()) {
-                    QProcess::startDetached(QApplication::applicationFilePath(), args);
+                    QProcess::startDetached(Gui::GUIApplication::executableForRestart(), args);
                 }
             });
         }
