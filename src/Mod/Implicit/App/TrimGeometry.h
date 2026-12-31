@@ -134,6 +134,11 @@ class ImplicitExport NativeTrimFeature: public NativeFeatureBase,
 
 public:
     NativeTrimFeature();
+    const char* getViewProviderName() const override
+    {
+        return "ImplicitGui::ViewProviderNativeTrim";
+    }
+
     PropertyNativeTrimGeometry Geometry;
     bool mustWaitForInputs() override;
     void onRecomputeDeferred() override;

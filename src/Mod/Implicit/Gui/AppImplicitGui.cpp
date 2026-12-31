@@ -4,6 +4,7 @@
 #include <Gui/Application.h>
 #include "ViewProviderShape.h"
 #ifdef IMPLICIT_WITH_NATIVE_GEOMETRY
+#include <Gui/ViewProviderFeaturePython.h>
 #include <Inventor/nodes/SoCoordinate3.h>
 #include <Inventor/nodes/SoIndexedFaceSet.h>
 #include <Inventor/nodes/SoNormal.h>
@@ -13,6 +14,19 @@
 namespace ImplicitGui
 {
 #ifdef IMPLICIT_WITH_NATIVE_GEOMETRY
+class ViewProviderNativeTrim: public Gui::ViewProviderGeometryPython
+{
+    PROPERTY_HEADER_WITH_OVERRIDE(ImplicitGui::ViewProviderNativeTrim);
+
+public:
+    const char* getTransactionText() const override
+    {
+        // A tree double-click opens a private preview. The editor starts
+        // its own undo transaction only when the user commits an edit.
+        return nullptr;
+    }
+};
+
 namespace
 {
 template<typename Node>
@@ -99,6 +113,10 @@ private:
 };
 }  // namespace ImplicitGui
 
+#ifdef IMPLICIT_WITH_NATIVE_GEOMETRY
+PROPERTY_SOURCE(ImplicitGui::ViewProviderNativeTrim, Gui::ViewProviderGeometryPython)
+#endif
+
 PyMOD_INIT_FUNC(ImplicitGui)
 {
     if (!Gui::Application::Instance) {
@@ -113,5 +131,8 @@ PyMOD_INIT_FUNC(ImplicitGui)
         PyMOD_Return(nullptr);
     }
     ImplicitGui::ViewProviderShape::init();
+#ifdef IMPLICIT_WITH_NATIVE_GEOMETRY
+    ImplicitGui::ViewProviderNativeTrim::init();
+#endif
     PyMOD_Return(Base::Interpreter().addModule(new ImplicitGui::Module));
 }

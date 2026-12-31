@@ -11,6 +11,7 @@ import Implicit
 import ImplicitOCCT as native
 from ImplicitConsumers import select
 from PySide import QtCore, QtWidgets
+from PySide6.QtTest import QTest
 from pivy import coin
 
 
@@ -45,9 +46,37 @@ def ready(obj):
     assert obj.ViewObject.Proxy._mesh is not None
 
 
-def edit(obj, command=False):
+def double_click_tree(obj):
+    # The tree asks the view provider about opening an undo transaction
+    # before dispatching a double click. Calling the Python proxy skips it.
+    flags = QtCore.Qt.MatchExactly | QtCore.Qt.MatchRecursive
+
+    def rows():
+        return [(tree, item) for tree in Gui.getMainWindow().findChildren(QtWidgets.QTreeWidget)
+                if tree.isVisible() for item in tree.findItems(obj.Label, flags, 0)
+                if not tree.visualItemRect(item).isEmpty()]
+
+    wait(rows, lambda: ("Missing tree item", obj.Label))
+    tree, item = rows()[0]
+    tree.scrollToItem(item)
+    rect = tree.visualItemRect(item)
+    point = rect.center()
+    point.setX(min(rect.right() - 2, rect.left() + 90))
+    assert tree.columnAt(point.x()) == 0 and tree.itemAt(point) == item
+    click = tree.viewport(), QtCore.Qt.LeftButton, QtCore.Qt.NoModifier, point
+    QTest.mouseClick(*click)
+    QTest.mouseDClick(*click)
+    QTest.mouseRelease(*click)
+    Gui.updateGui()
+    assert obj.ViewObject.Proxy._task is not None, (obj.Label, App.getActiveTransaction())
+    assert not any(e.isVisible() for e in tree.findChildren(QtWidgets.QLineEdit))
+
+
+def edit(obj, command=False, from_tree=False):
     Gui.Selection.clearSelection()
-    if command:
+    if from_tree:
+        double_click_tree(obj)
+    elif command:
         Gui.Selection.addSelection(obj)
         Gui.runCommand("Implicit_EditNative")
     else:
@@ -265,7 +294,9 @@ def repeated_solid(folder):
     obj, = doc.Objects
     ready(obj)
     assert not view.isAnimationEnabled()
-    task = edit(obj)
+    before = doc.UndoCount
+    task = edit(obj, from_tree=True)
+    assert doc.UndoCount == before
     task.controls["Period"].setValue(1.)
     task.controls["BuildSolid"].setChecked(True)
     apply(task)
@@ -274,6 +305,7 @@ def repeated_solid(folder):
     assert "points" not in mesh and "faces" not in mesh and "normals" not in mesh
     assert not task.view._elements and obj.Period.Value == 10.
     finish(task, buttons.Ok)
+    assert doc.UndoCount == before + 1 and not App.getActiveTransaction()
     assert mesh is task.view._mesh and "faces" not in mesh
     assert obj.SolidValidated and obj.SolidCount == 1
     assert native.inspect_trim(obj.Geometry)["periodic_gyroid"]
@@ -319,7 +351,7 @@ def repeated_solid(folder):
     # A full 20 x 20 x 20 preview can be discarded. Exceeding the limit
     # on the following Apply must leave the reopened 1,000 periods intact.
     saved, before = obj.Geometry, doc.UndoCount
-    task = edit(obj)
+    task = edit(obj, from_tree=True)
     task.controls["Period"].setValue(.5)
     apply(task)
     assert task.owner and task.view._preview is task.owner, task.status.text()
