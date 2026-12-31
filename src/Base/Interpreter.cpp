@@ -162,7 +162,13 @@ bool isExecutableFile(const fs::path& path)
 /// default instead of configuring a foreign or nonexistent executable.
 std::optional<fs::path> getPythonExecutablePath()
 {
-    const fs::path base_path = getLibPythonDir();
+    fs::path base_path = getLibPythonDir();
+#if defined(__linux__)
+    // glibc may load libpython from <libdir>/glibc-hwcaps/<cpu-level>.
+    if (base_path.parent_path().filename() == "glibc-hwcaps") {
+        base_path = base_path.parent_path().parent_path();
+    }
+#endif
 
 #ifdef FC_OS_WIN32
     // The interpreter lives in the installation directory of the loaded pythonXY.dll

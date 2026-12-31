@@ -421,7 +421,9 @@ class Twist:
                     pipe_shell.add(wire1)
                     pipe_shell.add(wire2)
                     if auxiliary_spine:
-                        pipe_shell.setAuxiliarySpine(auxiliary_spine,True,0)
+                        # The constant-pitch helix crosses each section plane once.
+                        # Match by height to avoid arc-length drift on OCCT 8.
+                        pipe_shell.setAuxiliarySpine(auxiliary_spine, False, 0)
                     assert(pipe_shell.isReady())
                     pipe_shell.build()
                     faces.extend(pipe_shell.shape().Faces)

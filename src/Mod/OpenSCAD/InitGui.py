@@ -28,14 +28,6 @@
 import FreeCAD
 
 
-def _is_appimage() -> bool:
-    """Heuristic: AppImages run from a temporary mount."""
-    try:
-        return FreeCAD.getFreeCADExecutable().startswith("/tmp/")
-    except OSError:
-        return False
-
-
 class OpenSCADWorkbench(Workbench):
     "OpenSCAD workbench object"
 
@@ -54,6 +46,13 @@ class OpenSCADWorkbench(Workbench):
     def Initialize(self):
         def QT_TRANSLATE_NOOP(scope, text):
             return text
+
+        def _is_appimage() -> bool:
+            """Heuristic: AppImages run from a temporary mount."""
+            try:
+                return FreeCAD.getFreeCADExecutable().startswith("/tmp/")
+            except OSError:
+                return False
 
         import OpenSCAD_rc, OpenSCADCommands
 
