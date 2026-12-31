@@ -54,7 +54,8 @@ if(FREECAD_OCCT_BUILD_DIR AND OCC_VERSION_STRING VERSION_GREATER_EQUAL 8.0.0)
     if(NOT EXISTS "${OCC_INCLUDE_DIR}/BRep_ImplicitTool.hxx"
        OR NOT EXISTS "${OCC_INCLUDE_DIR}/BRepClass3d_ImplicitTrim.hxx"
        OR NOT EXISTS "${OCC_INCLUDE_DIR}/BRepClass3d_ImplicitBody.hxx"
-       OR NOT EXISTS "${OCC_INCLUDE_DIR}/BRepClass3d_ImplicitTrimIO.hxx")
+       OR NOT EXISTS "${OCC_INCLUDE_DIR}/BRepClass3d_ImplicitTrimIO.hxx"
+       OR NOT EXISTS "${OCC_INCLUDE_DIR}/BRepClass3d_ImplicitContactTree.hxx")
         message(FATAL_ERROR "Selected OCCT build lacks native implicit face or solid support")
     endif()
     add_library(_ImplicitOCCT SHARED AppNativeOCCT.cpp NativeBindings.h

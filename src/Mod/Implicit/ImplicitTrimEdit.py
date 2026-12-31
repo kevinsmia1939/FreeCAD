@@ -237,6 +237,32 @@ class EditTask:
         except (RuntimeError, ReferenceError):
             pass  # Qt or FreeCAD has already removed the view.
 
+    def _existing(self, current):
+        geometry = self.obj.Geometry
+        if geometry is None:
+            return None
+        inputs = native.trim_inputs(geometry)
+        if inputs == current:
+            return geometry
+        if self.proxy.linked:
+            return None
+        # A previous edit of this self-contained gyroid can still be in
+        # undo history. Index only published results, never a private preview.
+        # Bound the small recipe records even if the undo limit is increased.
+        recent = self.view._recent_gyroids
+        handle = native._weak_trim(geometry)
+        if handle is not None:
+            recent.pop(inputs, None)
+            recent[inputs] = handle
+            if len(recent) > 20:
+                del recent[next(iter(recent))]
+        if current in recent:
+            previous = native._lock_trim(recent[current])
+            if previous is not None and native.trim_inputs(previous) == current:
+                return previous
+            del recent[current]
+        return None
+
     def _start(self, commit):
         if self.closed or self.stale:
             return False
@@ -252,6 +278,10 @@ class EditTask:
                 return False
             if self.job is None:
                 self.expected = current
+                self.owner = self._existing(current)
+                if self.owner is not None:
+                    self._ready()
+                    return False
                 self.job = native._start_trim_job(*args)
                 self.status.setText(tr("Checking native geometry…"))
                 self.timer.start()
@@ -277,30 +307,34 @@ class EditTask:
             self.timer.stop()
             if native.trim_inputs(self.owner) != self.expected:
                 raise ValueError(tr("The candidate does not match the edited inputs"))
-            if self.accept_when_ready:
-                self._commit()
-                return
-            info = native.inspect_trim(self.owner)
-            self.view.preview(self.owner)
-            lines = [
-                tr("Preview only. Surface error ≤ {0} mm").format(_bound(info["surface_bound"])),
-                tr("Faces {0}    Edges {1}    Vertices {2}").format(
-                    info["face_count"], info["edge_count"], info["vertex_count"]),
-            ]
-            if info["material_validated"]:
-                lines.append(tr("Solids {0}    Volume {1} to {2} mm³").format(
-                    info["solid_count"], _bound(info["volume_lower"], ROUND_FLOOR), _bound(info["volume_upper"])))
-            self.status.setText("\n".join(lines))
+            self._ready()
         except Exception as error:
             self._discard()
             self.status.setText(failure_message(error))
+
+    def _ready(self):
+        if self.accept_when_ready:
+            self._commit()
+            return
+        info = native.inspect_trim(self.owner)
+        self.view.preview(self.owner)
+        lines = [
+            tr("Preview only. Surface error ≤ {0} mm").format(_bound(info["surface_bound"])),
+            tr("Faces {0}    Edges {1}    Vertices {2}").format(
+                info["face_count"], info["edge_count"], info["vertex_count"]),
+        ]
+        if info["material_validated"]:
+            lines.append(tr("Solids {0}    Volume {1} to {2} mm³").format(
+                info["solid_count"], _bound(info["volume_lower"], ROUND_FLOOR), _bound(info["volume_upper"])))
+        self.status.setText("\n".join(lines))
 
     def _commit(self):
         if signature(self._capture()) != self.expected:
             raise ValueError(tr("The preview has expired"))
         changes, field = self._changes()
-        self.view.preview(None)
         if changes or field or self.obj.Geometry is None:
+            # Keep an applied preview installed until the property receives
+            # this exact owner. On rollback _discard restores the document.
             self._publish(changes, field)
         self.finish()
 

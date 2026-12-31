@@ -74,7 +74,7 @@ from _ImplicitOCCT import inspect_qualified_stored_cylinder_solid
 from _ImplicitOCCT import (bounded_sphere, placed_field, sphere_contact as _sphere_contact,
                            native_trim as _native_trim, start_trim_job as _start_trim_job,
                            take_trim_job, trim_display, trim_contact_display, trim_inputs,
-                           inspect_trim, trim_history,
+                           inspect_trim, trim_history, same_trim, _weak_trim, _lock_trim,
                            trim_face, trim_edge, trim_vertex, trim_contact_vertex, trim_contact_edge,
                            classify_trim, query_trim_solid as _query_trim_solid,
                            freeze_carrier as _freeze_carrier, trim_support as _trim_support,

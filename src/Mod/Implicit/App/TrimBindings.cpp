@@ -598,7 +598,9 @@ PyObject* inspectTrim(PyObject* args)
     const auto count = [&](const char* key, std::size_t n) {
         return set(result.get(), key, PyLong_FromSize_t(n));
     };
-    if (!describeBody(result.get(), owner->body) || !count("cells", g.Cells)
+    if (!describeBody(result.get(), owner->body)
+        || !set(result.get(), "periodic_gyroid", PyBool_FromLong(g.UsedPeriodicGyroid))
+        || !count("cells", g.Cells)
         || !count("leaves", g.Leaves) || !count("face_count", g.Faces.size())
         || !count("edge_count", g.Edges.size()) || !count("vertex_count", g.Vertices.size())
         || !count("triangle_count", g.Preview.Triangles.size())
@@ -670,6 +672,61 @@ PyObject* trimSupport(PyObject* args)
     (void)args;
     throw Standard_NotImplemented("Conventional trim carriers require the Part module");
 #endif
+}
+
+PyObject* sameTrim(PyObject* args)
+{
+    PyObject *first, *second;
+    if (!PyArg_ParseTuple(args, "OO", &first, &second)) {
+        return nullptr;
+    }
+    const auto a = readTrim(first);
+    if (!a) {
+        return nullptr;
+    }
+    const auto b = readTrim(second);
+    if (!b) {
+        return nullptr;
+    }
+    return PyBool_FromLong(a == b);
+}
+
+// Keep a non-owning handle to a published array. The document's undo
+// history or another reader determines the lifetime of the actual result.
+using WeakTrim = std::weak_ptr<const NativeTrim>;
+constexpr const char* weakTrimName = "ImplicitOCCT.WeakTrim.v1";
+
+PyObject* weakTrim(PyObject* args)
+{
+    PyObject* object;
+    if (!PyArg_ParseTuple(args, "O", &object)) {
+        return nullptr;
+    }
+    const auto owner = readTrim(object);
+    if (!owner) {
+        return nullptr;
+    }
+    if (!owner->geometry().UsedPeriodicGyroid) {
+        Py_RETURN_NONE;
+    }
+    auto handle = std::make_unique<WeakTrim>(owner);
+    auto* capsule = PyCapsule_New(handle.get(), weakTrimName, [](PyObject* item) {
+        delete static_cast<WeakTrim*>(PyCapsule_GetPointer(item, weakTrimName));
+    });
+    if (capsule) {
+        handle.release();
+    }
+    return capsule;
+}
+
+PyObject* lockTrim(PyObject* args)
+{
+    PyObject* object;
+    if (!PyArg_ParseTuple(args, "O", &object)) {
+        return nullptr;
+    }
+    auto* handle = static_cast<WeakTrim*>(PyCapsule_GetPointer(object, weakTrimName));
+    return handle ? ownTrim(handle->lock()) : nullptr;
 }
 
 PyObject* trimInputs(PyObject* args)
@@ -924,7 +981,8 @@ PyObject* trimContactDisplay(PyObject* args)
 PyObject* trimDisplay(PyObject* args)
 {
     PyObject* object;
-    if (!PyArg_ParseTuple(args, "O", &object)) {
+    int surface = 1;
+    if (!PyArg_ParseTuple(args, "O|p", &object, &surface)) {
         return nullptr;
     }
     const auto owner = readTrim(object);
@@ -936,57 +994,48 @@ PyObject* trimDisplay(PyObject* args)
     const auto& upload = owner->display;
     const auto& o = upload.origin;
     Object result(Py_BuildValue("{s:(ddd)}", "origin", o[0], o[1], o[2]));
-    if (!result
-        || !set(
-            result.get(),
-            "points",
-            sequence(
-                upload.points.size(),
-                [&](std::size_t i) {
-                    const auto& p = upload.points[i];
-                    return Py_BuildValue("(ddd)", p[0], p[1], p[2]);
-                }
-            )
-        )
-        || !set(result.get(), "vertices", numbers(mesh.VertexNodes, 0))
+    if (!result || !set(result.get(), "vertices", numbers(mesh.VertexNodes, 0))
         || !set(result.get(), "edges", sequence(mesh.EdgeNodes.size(), [&](std::size_t i) {
                     return numbers(mesh.EdgeNodes[i], 0);
                 }))) {
         return nullptr;
     }
-    // Share one normal index per (native face, node). Different faces may
-    // have a crease even though their boundary points coincide exactly.
-    std::vector<std::vector<std::size_t>> triangles(g.Faces.size());
-    for (std::size_t i = 0; i < mesh.Triangles.size(); ++i) {
-        triangles.at(mesh.TriangleFaces.at(i)).push_back(i);
+    // The GUI copies the large surface arrays directly to Coin. Keep the
+    // complete ordinary Python data available for headless use and inspection.
+    if (!surface) {
+        return result.release();
     }
-    std::vector<int> normalAt(mesh.Nodes.size(), -1);
-    std::vector<gp_Vec> normals;
-    normals.reserve(mesh.Nodes.size());
-    Object faces(sequence(triangles.size(), [&](std::size_t f) -> PyObject* {
-        std::vector<int> coords, indices;
-        coords.reserve(4 * triangles[f].size());
-        indices.reserve(4 * triangles[f].size());
-        const int first = int(normals.size());
-        for (auto i : triangles[f]) {
-            for (int j = 0; j < 3; ++j) {
-                const int v = mesh.Triangles[i][j];
-                if (normalAt[v] < first) {
-                    normalAt[v] = int(normals.size());
-                    normals.push_back(mesh.Normals[i][j]);
-                }
-                coords.push_back(v);
-                indices.push_back(normalAt[v]);
+    if (!set(result.get(), "points", sequence(upload.points.size(), [&](std::size_t i) {
+                 const auto& p = upload.points[i];
+                 return Py_BuildValue("(ddd)", p[0], p[1], p[2]);
+             }))) {
+        return nullptr;
+    }
+    const auto indexed = Implicit::indexTrimSurface(g);
+    // Both Coin index arrays visit each shared vertex many times. Keep the
+    // Python lists independent, but share the immutable integers within this
+    // one upload. Crease normals can outnumber positions.
+    Object ids(sequence(mesh.Nodes.size(), [](std::size_t i) { return PyLong_FromSize_t(i); }));
+    if (!ids) {
+        return nullptr;
+    }
+    const auto indicesFor = [&](const std::vector<int>& values) {
+        return sequence(values.size(), [&](std::size_t i) {
+            const int index = values[i];
+            if (index < 0 || std::size_t(index) >= mesh.Nodes.size()) {
+                return PyLong_FromLong(index);
             }
-            coords.push_back(-1);
-            indices.push_back(-1);
-        }
-        Object a(numbers(coords, 0)), b(numbers(indices, 0));
+            return Py_NewRef(PyList_GET_ITEM(ids.get(), index));
+        });
+    };
+    Object faces(sequence(indexed.faces.size(), [&](std::size_t f) -> PyObject* {
+        const auto& face = indexed.faces[f];
+        Object a(indicesFor(face.points)), b(indicesFor(face.normals));
         return a && b ? PyTuple_Pack(2, a.get(), b.get()) : nullptr;
     }));
     if (!faces || !set(result.get(), "faces", faces.release())
-        || !set(result.get(), "normals", sequence(normals.size(), [&](std::size_t i) {
-                    return xyz(normals[i].XYZ());
+        || !set(result.get(), "normals", sequence(indexed.normals.size(), [&](std::size_t i) {
+                    return xyz(indexed.normals[i].XYZ());
                 }))) {
         return nullptr;
     }
@@ -1046,9 +1095,15 @@ PyMethodDef TrimMethods[] = {
      METH_VARARGS,
      "Copy only the conventional carrier used to qualify the material."},
     {"trim_inputs", checked<trimInputs>, METH_VARARGS, "Return the source records and numeric settings."},
+    {"same_trim", checked<sameTrim>, METH_VARARGS, "Compare immutable native construction owners."},
+    {"_weak_trim", checked<weakTrim>, METH_VARARGS, "Borrow a periodic result without retaining it."},
+    {"_lock_trim", checked<lockTrim>, METH_VARARGS, "Return a live borrowed result or None."},
     {"trim_face", checked<trimFace>, METH_VARARGS, "Get an implicit face or a conventional B-Rep record."},
     {"trim_history", checked<trimHistory>, METH_VARARGS, "Map a source to native result subelements."},
-    {"trim_display", checked<trimDisplay>, METH_VARARGS, "Get shared transient viewport buffers."},
+    {"trim_display",
+     checked<trimDisplay>,
+     METH_VARARGS,
+     "Get transient viewport buffers. Pass False as the second argument for wire data only."},
     {nullptr, nullptr, 0, nullptr}
 };
 }  // namespace Implicit::Bindings

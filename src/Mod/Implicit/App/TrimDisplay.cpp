@@ -2,6 +2,7 @@
 #include "TrimDisplay.h"
 #include "TrimContacts.h"
 #include <BRepClass3d_ImplicitWork.hxx>
+#include <BRepClass3d_ImplicitContactTree.hxx>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -71,6 +72,23 @@ struct Box
         }
     }
 
+    void extend(const Box& other)
+    {
+        extend(other.low);
+        extend(other.high);
+    }
+
+    int axis() const
+    {
+        const auto d = delta(high, low);
+        return int(std::max_element(d.begin(), d.end()) - d.begin());
+    }
+
+    auto key(int axis, int index) const
+    {
+        return std::pair {low[axis] + high[axis], index};
+    }
+
     bool overlaps(const Box& other) const
     {
         for (int j = 0; j < 3; ++j) {
@@ -84,7 +102,7 @@ struct Box
 
 // Broad phase for locally refined tessellations. A single-axis sweep can
 // examine a quadratic number of pairs even on a flat end cap.
-class ContactTree
+class ContactTree : private BRepClass3d_ImplicitContactTree<Box, 4>
 {
 public:
     ContactTree(
@@ -93,7 +111,8 @@ public:
         TrimDisplay& result,
         std::size_t limit
     )
-        : points(points)
+        : BRepClass3d_ImplicitContactTree(faces.size())
+        , points(points)
         , faces(faces)
         , result(result)
         , limit(limit)
@@ -101,114 +120,31 @@ public:
 
     bool run()
     {
-        boxes.reserve(faces.size());
         for (const auto& t : faces) {
             Work::Checkpoint();
             Box b {points[t[0]], points[t[0]]};
             b.extend(points[t[1]]);
             b.extend(points[t[2]]);
-            boxes.push_back(b);
+            Boxes.push_back(b);
         }
-        indices.resize(faces.size());
-        std::iota(indices.begin(), indices.end(), 0);
-        build(0, int(indices.size()));
-        return check(0, 0);
+        Build();
+        const auto charge = [&](std::size_t n) {
+            result.tests += n;
+            if (result.tests > limit) {
+                throw std::runtime_error("Native trim display contact budget exhausted");
+            }
+        };
+        const auto test = [&](int u, int v) {
+            return compatible(faces[u], faces[v], points);
+        };
+        return Audit(result.pairs, charge, test, false);
     }
 
 private:
-    struct Node
-    {
-        Box box;
-        int begin;
-        int end;
-        int first = -1;
-        int last = -1;
-    };
-
     const std::vector<Point>& points;
     const std::vector<Triangle>& faces;
     TrimDisplay& result;
     std::size_t limit;
-    std::vector<Box> boxes;
-    std::vector<Node> nodes;
-    std::vector<int> indices;
-
-    int build(int begin, int end)
-    {
-        Work::Checkpoint();
-        Node node {boxes[indices[begin]], begin, end};
-        for (int i = begin + 1; i < end; ++i) {
-            const auto& box = boxes[indices[i]];
-            node.box.extend(box.low);
-            node.box.extend(box.high);
-        }
-        const int id = int(nodes.size());
-        nodes.push_back(node);
-        if (end - begin > 4) {
-            const auto d = delta(node.box.high, node.box.low);
-            const auto axis = std::max_element(d.begin(), d.end()) - d.begin();
-            const auto center = [&](int i) {
-                return boxes[i].low[axis] + boxes[i].high[axis];
-            };
-            const int mid = begin + (end - begin) / 2;
-            std::nth_element(
-                indices.begin() + begin,
-                indices.begin() + mid,
-                indices.begin() + end,
-                [&](int a, int b) {
-                    return center(a) < center(b) || (center(a) == center(b) && a < b);
-                }
-            );
-            const auto left = build(begin, mid);
-            const auto right = build(mid, end);
-            nodes[id].first = left;
-            nodes[id].last = right;
-        }
-        return id;
-    }
-
-    bool overlaps(const Box& a, const Box& b)
-    {
-        if (++result.tests > limit) {
-            throw std::runtime_error("Native trim display contact budget exhausted");
-        }
-        if (result.tests % 512 == 0) {
-            Work::Checkpoint();
-        }
-        return a.overlaps(b);
-    }
-
-    bool check(int i, int j)
-    {
-        const auto& a = nodes[i];
-        const auto& b = nodes[j];
-        if (i == j && a.first >= 0) {
-            return check(a.first, a.first) && check(a.last, a.last) && check(a.first, a.last);
-        }
-        if (i != j && !overlaps(a.box, b.box)) {
-            return true;
-        }
-        if (a.first >= 0 && a.end - a.begin >= b.end - b.begin) {
-            return check(a.first, j) && check(a.last, j);
-        }
-        if (b.first >= 0) {
-            return check(i, b.first) && check(i, b.last);
-        }
-        for (int x = a.begin; x < a.end; ++x) {
-            const auto left = indices[x];
-            for (int y = i == j ? x + 1 : b.begin; y < b.end; ++y) {
-                const auto right = indices[y];
-                if (!overlaps(boxes[left], boxes[right])) {
-                    continue;
-                }
-                ++result.pairs;
-                if (!compatible(faces[left], faces[right], points)) {
-                    return false;
-                }
-            }
-        }
-        return true;
-    }
 };
 
 bool outward(const Trim::Display& mesh, const std::vector<Point>& points, std::size_t i)
@@ -370,6 +306,39 @@ bool localRounding(const Trim::Display& mesh, const Grid& grid, std::vector<Poin
     return true;
 }
 }  // namespace
+
+Implicit::TrimSurface Implicit::indexTrimSurface(const Trim::Result& source)
+{
+    const auto& mesh = source.Preview;
+    TrimSurface surface;
+    surface.faces.resize(source.Faces.size());
+    surface.normals.reserve(mesh.Nodes.size());
+    std::vector<std::vector<std::size_t>> triangles(source.Faces.size());
+    for (std::size_t i = 0; i < mesh.Triangles.size(); ++i) {
+        triangles.at(mesh.TriangleFaces.at(i)).push_back(i);
+    }
+    std::vector<int> normalAt(mesh.Nodes.size(), -1);
+    for (std::size_t f = 0; f < triangles.size(); ++f) {
+        auto& face = surface.faces[f];
+        face.points.reserve(4 * triangles[f].size());
+        face.normals.reserve(4 * triangles[f].size());
+        const int first = int(surface.normals.size());
+        for (auto i : triangles[f]) {
+            for (int j = 0; j < 3; ++j) {
+                const int v = mesh.Triangles[i][j];
+                if (normalAt.at(v) < first) {
+                    normalAt[v] = int(surface.normals.size());
+                    surface.normals.push_back(mesh.Normals.at(i)[j]);
+                }
+                face.points.push_back(v);
+                face.normals.push_back(normalAt[v]);
+            }
+            face.points.push_back(-1);
+            face.normals.push_back(-1);
+        }
+    }
+    return surface;
+}
 
 Implicit::TrimDisplay Implicit::prepareTrimDisplay(
     const Trim::Result& source,

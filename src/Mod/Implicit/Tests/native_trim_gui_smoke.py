@@ -7,6 +7,7 @@ import time
 import traceback
 
 from PySide import QtCore, QtWidgets
+from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from pivy import coin
 import FreeCAD as App
 import FreeCADGui as Gui
@@ -58,10 +59,24 @@ def ready(obj):
 
 
 def check_camera_depth(obj):
-    # The scene can be empty for the first frame of an asynchronous restore.
-    # Let the viewer update its clipping planes, without using fitAll().
-    Gui.updateGui()
+    # Geometry publication can precede the first rendered frame. Coin
+    # updates both clipping planes during drawing. A single event pump
+    # can still report the empty scene's 1..10 range on a throttled view.
     view = Gui.activeDocument().activeView()
+    widgets = Gui.getMainWindow().findChildren(QOpenGLWidget)
+    viewport = max((w for w in widgets if w.isVisible()), key=lambda w: w.width() * w.height())
+    rendered = False
+
+    def swapped():
+        nonlocal rendered
+        rendered = True
+
+    viewport.frameSwapped.connect(swapped)
+    try:
+        view.redraw()
+        wait(lambda: rendered, lambda: "No frame after native geometry publication")
+    finally:
+        viewport.frameSwapped.disconnect(swapped)
     camera = view.getCameraNode()
     eye = App.Vector(*camera.position.getValue().getValue())
     forward = view.getCameraOrientation().multVec(App.Vector(0, 0, -1))
@@ -264,6 +279,8 @@ def default_gyroid():
     doc = App.newDocument("EditableGyroid")
     doc.UndoMode = 1
     Gui.updateGui()
+    view = Gui.activeDocument().activeView()
+    view.setAnimationEnabled(True)
     bar = Gui.getMainWindow().findChild(QtWidgets.QToolBar, "Implicit Modelling")
     assert bar and bar.isVisible()
     button = bar.widgetForAction(next(action for action in bar.actions()
@@ -275,6 +292,7 @@ def default_gyroid():
     obj = doc.Objects[0]
     assert obj.Proxy._recompute_request and not obj.OutList
     ready(obj)
+    assert view.isAnimationEnabled()
     assert obj.Length.Value == obj.Width.Value == obj.Height.Value == obj.Period.Value == 10.
     assert obj.IsoValue == 0 and obj.PointContacts == 2
     assert (obj.FaceCount,obj.EdgeCount,obj.VertexCount) == (13,30,19)

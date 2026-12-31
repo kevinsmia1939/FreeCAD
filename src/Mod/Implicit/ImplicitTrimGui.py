@@ -6,6 +6,7 @@ import FreeCAD as App
 import FreeCADGui as Gui
 import PartGui  # Registers the selection-aware Coin display nodes.
 
+import ImplicitGui
 import ImplicitOCCT as native
 from ImplicitOperands import common_part
 from ImplicitSelection import NativePickMap
@@ -17,6 +18,20 @@ def _camera_pose(view):
     camera = view.getCameraNode()
     return (tuple(camera.position.getValue().getValue()),
             tuple(camera.orientation.getValue().getValue()))
+
+
+def _initial_fit(view, *, axonometric=False):
+    """Avoid rendering intermediate frames from an empty scene."""
+    animated = view.isAnimationEnabled()
+    try:
+        if animated:
+            view.setAnimationEnabled(False)
+        if axonometric:
+            view.viewAxonometric()
+        view.fitAll()
+    finally:
+        if animated:
+            view.setAnimationEnabled(True)
 
 
 def _recover_camera(obj, original):
@@ -40,7 +55,7 @@ def _recover_camera(obj, original):
     # Coin uses a 1..10 range on the empty first frame. Do not disturb
     # a valid saved camera, zoom, orientation or deliberate section view.
     if min(depths) <= 0 and (.99 <= near <= 1.01 and 9.9 <= far <= 10.1):
-        view.fitAll()
+        _initial_fit(view)
 
 
 def restore_after_load(obj):
@@ -102,6 +117,21 @@ class _LinkScenes:
 _link_scenes = _LinkScenes()
 App.addDocumentObserver(_link_scenes)
 
+
+class _Display(dict):
+    """Keep only the wire data in Python unless a caller inspects the surface."""
+
+    def __init__(self, owner):
+        super().__init__(native.trim_display(owner, False))
+        self.owner = owner
+
+    def __missing__(self, key):
+        if key not in ("points", "normals", "faces"):
+            raise KeyError(key)
+        self.update(native.trim_display(self.owner))
+        return self[key]
+
+
 class TrimView(NativePickMap):
     def __init__(self, view):
         view.Proxy = self
@@ -109,6 +139,7 @@ class TrimView(NativePickMap):
     def attach(self, view):
         self._view = view
         self._task = self._preview = None
+        self._recent_gyroids = {}
         self._reset()
         self._attaching = True
         try:
@@ -137,6 +168,7 @@ class TrimView(NativePickMap):
             style = coin.SoPickStyle()
             style.style = coin.SoPickStyle.UNPICKABLE
             scene.addChild(style)
+            self._preview_style = style
         if not info["face_count"]:
             return scene
 
@@ -144,11 +176,12 @@ class TrimView(NativePickMap):
         translation.translation.setValue(*mesh["origin"])
         scene.addChild(translation)
         coordinates = coin.SoCoordinate3()
-        coordinates.point.setValues(0, len(mesh["points"]), mesh["points"])
         scene.addChild(coordinates)
         surface = coin.SoSeparator()
         normals, binding, material = coin.SoNormal(), coin.SoNormalBinding(), coin.SoMaterial()
-        normals.vector.setValues(0, len(mesh["normals"]), mesh["normals"])
+        face_type = coin.SoType.fromName("SoBrepFaceSet")
+        faces = tuple(face_type.createInstance() for _ in range(info["face_count"]))
+        ImplicitGui._uploadTrimSurface(mesh.owner, coordinates, normals, faces)
         binding.value = coin.SoNormalBinding.PER_VERTEX_INDEXED
         material.diffuseColor = tuple(view.SurfaceColor[:3])
         material.specularColor = (.18, .18, .18)
@@ -174,11 +207,8 @@ class TrimView(NativePickMap):
                 region.addChild(shell)
                 for face_id in info["shells"][shell_id - 1]["faces"]:
                     face_groups[face_id] = shell
-        for index, (indices, normal_indices) in enumerate(mesh["faces"], 1):
-            node = coin.SoType.fromName("SoBrepFaceSet").createInstance()
-            node.partIndex.setValues(0, 1, [len(indices) // 4])
-            node.coordIndex.setValues(0, len(indices), indices)
-            node.normalIndex.setValues(0, len(normal_indices), normal_indices)
+        for index, node in enumerate(faces, 1):
+            node.partIndex.setValues(0, 1, [node.coordIndex.getNum() // 4])
             face_groups.get(index, surface).addChild(node)
             self._faces["Face" + str(index)] = node
         scene.addChild(surface)
@@ -249,6 +279,7 @@ class TrimView(NativePickMap):
 
     def _reset(self):
         self._displayed = None
+        self._preview_style = None
         self._mesh, self._elements, self._picked = None, {}, {}
         self._info, self._material, self._edge_color = None, None, None
         self._faces, self._layers, self._regions = {}, {}, {}
@@ -354,7 +385,7 @@ class TrimView(NativePickMap):
                 self.clear()
                 self._displayed = None if previewing else geometry
                 self._info = native.inspect_trim(geometry)
-                self._mesh = native.trim_display(geometry)
+                self._mesh = _Display(geometry)
                 self._root.addChild(self._boundary())
             info, mesh = self._info, self._mesh
             elements = self._faces.copy()
@@ -469,7 +500,19 @@ class TrimView(NativePickMap):
             previous, pending = job.selection
             if previous == self._selection(obj.Document):
                 selected.extend(pending)
-        self.refresh()
+        # A property read returns a new Python wrapper. Only the exact
+        # construction previewed by this task can keep its uploaded buffers
+        # and Coin nodes. Equal recipes can have different topology owners.
+        if (geometry is not None and self._preview is not None
+                and self._preview_style is not None and self._task is not None
+                and self._task.publishing and native.same_trim(geometry, self._preview)):
+            self._root.getChild(0).removeChild(self._preview_style)
+            self._preview_style = self._preview = None
+            self._displayed = geometry
+            self.refresh(layers_only=True)
+            self._sync_highlights(True)
+        else:
+            self.refresh()
         if geometry is None:
             return
         for root_name, prefix, ref in selected:
@@ -588,8 +631,7 @@ class _TrimScheduler(NativeScheduler):
                 if App.ActiveDocument == request.document:
                     view = Gui.getDocument(request.document_name).activeView()
                     if view and hasattr(view, "viewAxonometric"):
-                        view.viewAxonometric()
-                        view.fitAll()
+                        _initial_fit(view, axonometric=True)
         except (AttributeError, RuntimeError, ReferenceError) as error:
             App.Console.PrintWarning("Updating the native trim view failed (%s)\n" % error)
 
@@ -608,7 +650,10 @@ class _TrimScheduler(NativeScheduler):
         obj.Proxy._needs_execution = True
         obj.Proxy.clear(obj, App.Qt.translate("Implicit", "Preparing native solids")
                         if obj.BuildSolid else "Preparing native boundary")
-        self.timer.start()
+        # A small periodic boundary finishes in about one frame. Do not
+        # restart the polling delay for every object in a document.
+        if not self.timer.isActive():
+            self.timer.start(16)
 
     def _poll(self):
         for request in list(self.requests.values()):

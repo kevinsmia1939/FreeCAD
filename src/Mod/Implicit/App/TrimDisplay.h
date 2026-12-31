@@ -22,6 +22,23 @@ struct TrimDisplay
     std::size_t pairs = 0;
 };
 
+// Indices for the checked coordinates, grouped by native face. Corner
+// normals are shared within a face, never across a crease. Each triple
+// is terminated by -1 as required by the indexed Coin face sets.
+struct TrimSurface
+{
+    struct Face
+    {
+        std::vector<int> points;
+        std::vector<int> normals;
+    };
+
+    std::vector<Face> faces;
+    std::vector<gp_Vec> normals;
+};
+
+ImplicitNativeWorkExport TrimSurface indexTrimSurface(const BRepClass3d_ImplicitTrim::Result&);
+
 ImplicitNativeWorkExport TrimDisplay prepareTrimDisplay(
     const BRepClass3d_ImplicitTrim::Result&,
     double tolerance,

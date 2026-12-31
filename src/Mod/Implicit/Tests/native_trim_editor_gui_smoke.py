@@ -138,7 +138,12 @@ def single(folder):
     task.controls["BuildSolid"].setChecked(True)
     apply(task)
     assert task.owner
+    mesh, face, preview = task.view._mesh, task.view._faces["Face1"], task.owner
+    assert not native.same_trim(obj.Geometry, preview)
     finish(task, buttons.Ok)
+    assert native.same_trim(obj.Geometry, preview)
+    assert task.view._mesh is mesh and task.view._faces["Face1"] is face
+    assert task.view._preview_style is None and pixel(obj)
     assert Gui.Selection.getSelection() == [obj]
     assert obj.IsoValue == .23 and obj.SolidValidated and obj.SolidCount == 2
     assert obj.getSubObject("Solid2") and doc.UndoCount == before + 1
@@ -250,11 +255,137 @@ def single(folder):
     assert not App.getActiveTransaction()
 
 
+def repeated_solid(folder):
+    doc = App.newDocument()
+    doc.UndoMode = 1
+    Gui.updateGui()
+    view = Gui.activeDocument().activeView()
+    view.setAnimationEnabled(False)
+    Gui.runCommand("Implicit_GyroidBoundary")
+    obj, = doc.Objects
+    ready(obj)
+    assert not view.isAnimationEnabled()
+    task = edit(obj)
+    task.controls["Period"].setValue(1.)
+    task.controls["BuildSolid"].setChecked(True)
+    apply(task)
+    assert task.owner and task.view._preview is task.owner, task.status.text()
+    mesh = task.view._mesh
+    assert "points" not in mesh and "faces" not in mesh and "normals" not in mesh
+    assert not task.view._elements and obj.Period.Value == 10.
+    finish(task, buttons.Ok)
+    assert mesh is task.view._mesh and "faces" not in mesh
+    assert obj.SolidValidated and obj.SolidCount == 1
+    assert native.inspect_trim(obj.Geometry)["periodic_gyroid"]
+    assert obj.VolumeLower.Value <= 500. <= obj.VolumeUpper.Value
+    assert 0 < obj.SurfaceErrorBound.Value <= .1
+    scene = obj.ViewObject.Proxy
+    assert sum(node.coordIndex.getNum() // 4 for node in scene._faces.values()) == obj.DisplayTriangles
+    refs = [select(obj, name).path for name in ("Face1", "Edge1", "Vertex1", "Shell1", "Solid1")]
+
+    def paths():
+        for ref in refs:
+            path = coin.SoPath()
+            obj.ViewObject.getDetailPath(ref, path)
+            assert path.getLength() and obj.getSubObject(ref), ref
+        assert "faces" not in obj.ViewObject.Proxy._mesh
+
+    paths()
+    before = doc.UndoCount
+    unchanged = edit(obj)
+    unchanged.accept()
+    assert unchanged.closed and not unchanged.job
+    assert before == doc.UndoCount and scene._mesh is mesh
+    doc.undo()
+    doc.recompute()
+    ready(obj)
+    assert not obj.BuildSolid and obj.Period.Value == 10.
+    doc.redo()
+    doc.recompute()
+    ready(obj)
+    assert obj.SolidValidated and obj.Period.Value == 1.
+    paths()
+    filename = os.path.join(folder, "repeated.FCStd")
+    doc.saveAs(filename)
+    App.closeDocument(doc.Name)
+    doc = App.openDocument(filename)
+    doc.recompute()
+    obj, = doc.Objects
+    ready(obj)
+    assert Implicit.nativeTrimStatus(obj)["state"] == "restored"
+    assert obj.SolidValidated and obj.SolidCount == 1
+    assert native.inspect_trim(obj.Geometry)["periodic_gyroid"]
+    paths()
+    # A full 20 x 20 x 20 preview can be discarded. Exceeding the limit
+    # on the following Apply must leave the reopened 1,000 periods intact.
+    saved, before = obj.Geometry, doc.UndoCount
+    task = edit(obj)
+    task.controls["Period"].setValue(.5)
+    apply(task)
+    assert task.owner and task.view._preview is task.owner, task.status.text()
+    preview = native.inspect_trim(task.owner)
+    assert preview["solid_validated"] and preview["surface_bound"] <= .1
+    assert preview["face_count"] == 241 and preview["triangle_count"] <= 600000
+    assert not task.view._elements and "faces" not in task.view._mesh
+    for name in ("Length", "Width", "Height"):
+        task.controls[name].setValue(10.5)
+    apply(task)
+    assert "triangle_budget" in task.status.text(), task.status.text()
+    assert not task.owner and not task.view._preview and task.view._elements
+    finish(task, buttons.Cancel)
+    assert obj.isValid() and obj.SolidValidated and native.same_trim(saved, obj.Geometry)
+    assert obj.Period.Value == 1. and doc.UndoCount == before
+    paths()
+
+    # The undo stack owns the previous solid. An exact revisit can reuse
+    # it, even after a different volume request started a private worker.
+    original = native._weak_trim(saved)
+    del saved
+    task = edit(obj)
+    task.controls["Period"].setValue(2.)
+    finish(task, buttons.Ok)
+    assert obj.Period.Value == 2. and doc.UndoCount == before + 1
+    alternate = native._weak_trim(obj.Geometry)
+    task = edit(obj)
+    task.controls["Period"].setValue(1.)
+    task.controls["VolumeTolerance"].setValue(1.)
+    task.clicked(buttons.Apply)
+    assert task.job and not task.owner
+    task.controls["VolumeTolerance"].setValue(0.)
+    task.clicked(buttons.Apply)
+    assert not task.job and native.same_trim(task.owner, native._lock_trim(original))
+    assert not task.view._elements and obj.Period.Value == 2.
+    finish(task, buttons.Ok)
+    assert native.same_trim(obj.Geometry, native._lock_trim(original))
+    assert obj.SolidValidated and doc.UndoCount == before + 2
+    paths()
+    doc.undo()
+    doc.recompute()
+    ready(obj)
+    assert native.same_trim(obj.Geometry, native._lock_trim(alternate))
+    doc.redo()
+    doc.recompute()
+    ready(obj)
+    paths()
+    # Clearing this disposable document's undo history must release the
+    # other result. The next request for it needs a new worker.
+    doc.clearUndos()
+    assert native._lock_trim(alternate) is None
+    task = edit(obj)
+    task.controls["Period"].setValue(2.)
+    task.clicked(buttons.Apply)
+    assert task.job and not task.owner
+    finish(task, buttons.Cancel)
+    paths()
+    App.closeDocument(doc.Name)
+
+
 try:
     Gui.activateWorkbench("ImplicitModelingWorkbench")
     assert {"Implicit_EditNative", "Implicit_NativeReference"} <= set(Gui.listCommands())
     with tempfile.TemporaryDirectory() as work:
         single(work)
+        repeated_solid(work)
     print("Native trim editor workflow checks passed", flush=True)
 except BaseException:
     traceback.print_exc()
